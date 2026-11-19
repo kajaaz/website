@@ -1,0 +1,871 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import BorrowCheckerQuiz from "../components/BorrowCheckerQuiz.svelte";
+import { highlightCode } from "../lib/highlight";
+
+const icSm = "whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px]";
+const link = "text-accent-blue underline underline-offset-2 transition-colors hover:text-accent-emerald";
+const codeBoxSm = "overflow-x-auto rounded-lg text-[11px] [&>pre]:!rounded-lg [&>pre]:!p-3";
+const defBox = "mb-8 rounded-xl bg-accent-green/15 p-5 sm:p-6";
+const mono = "ui-monospace, SFMono-Regular, Menlo, monospace";
+const segs = (s: string) => s.split("`").map((t, i) => ({ t, code: i % 2 === 1 }));
+
+// ---------- what it catches ----------
+const bugs = [
+  {
+    title: "Use after move",
+    rule: "one owner per value",
+    without: "s and t would both free the same buffer: a double free.",
+    code: `let s = String::from("hello");
+let t = s;           // ownership moves to t
+println!("{s} {t}"); // s is no longer valid`,
+    error: "error[E0382]: borrow of moved value: `s`",
+  },
+  {
+    title: "Dangling reference",
+    rule: "no reference outlives its data",
+    without: "r would read storage whose lifetime had already ended.",
+    code: `let r;
+{
+    let x = 5;
+    r = &x;
+}                    // x's storage is no longer valid
+println!("{r}");     // r would be dangling`,
+    error: "error[E0597]: `x` does not live long enough",
+  },
+  {
+    title: "Iterator invalidation",
+    rule: "one writer or many readers",
+    without: "if push reallocated, first could read the old buffer after it was freed.",
+    code: `let mut v = vec![1, 2, 3];
+let first = &v[0];   // first points into v's buffer
+v.push(4);           // may reallocate and move the buffer
+println!("{first}"); // could then point at the old buffer`,
+    error: "error[E0502]: cannot borrow `v` as mutable because it is also borrowed as immutable",
+  },
+  {
+    title: "Data race",
+    rule: "one writer or many readers",
+    without: "the concurrent non-atomic writes would be a data race, which is undefined behavior.",
+    code: `let mut hits = 0;
+std::thread::scope(|s| {
+    s.spawn(|| hits += 1);
+    s.spawn(|| hits += 1); // two threads, one counter
+});`,
+    error: "error[E0499]: cannot borrow `hits` as mutable more than once at a time",
+  },
+];
+const bugCards = await Promise.all(bugs.map(async (b) => ({ ...b, html: await highlightCode("rust", b.code) })));
+
+// ---------- permissions ----------
+// rows: [code, permissions v holds, note, verdict]
+const permPanels: { title: string; sub: string; ok: boolean; push: number; lastUse: number; rows: [string, string, string, string][] }[] = [
+  {
+    title: "✗ Rejected: error E0502",
+    sub: "first is still used after the push",
+    ok: false,
+    push: 2,
+    lastUse: 3,
+    rows: [
+      ["let mut v = vec![1, 2, 3];", "RWO", "", ""],
+      ["let first = &v[0];", "R", "first borrows v:", "v lends W and O"],
+      ["v.push(4);", "R", "push needs W", "✗ W is lent to first"],
+      ['println!("{first}");', "R", "last use of first", ""],
+    ],
+  },
+  {
+    title: "✓ Accepted",
+    sub: "first is no longer used at the push",
+    ok: true,
+    push: 3,
+    lastUse: 2,
+    rows: [
+      ["let mut v = vec![1, 2, 3];", "RWO", "", ""],
+      ["let first = &v[0];", "R", "first borrows v:", "v lends W and O"],
+      ['println!("{first}");', "R", "last use of first:", "W and O come back"],
+      ["v.push(4);", "RWO", "push needs W", "✓ v has W again"],
+    ],
+  },
+];
+
+// ---------- rust vs the world ----------
+type Mark = "yes" | "part" | "no" | "na";
+type Cell = [Mark, string];
+const marks: Record<Mark, [string, string, string]> = {
+  yes: ["✓", "text-emerald-600", "prevented in the checked subset"],
+  part: ["◐", "text-amber-600", "caught at run time, or only in some cases"],
+  no: ["—", "text-gray-400", "not prevented"],
+  na: ["n/a", "text-gray-400", "no shared-memory threads"],
+};
+const bugCols = ["Use-after-free / double-free", "Dangling reference", "Invalidated reference / iterator", "Data race"];
+
+const approaches: { name: string; langs: string; cells: Cell[]; price: string }[] = [
+  {
+    name: "Garbage collector",
+    langs: "Java, Go, C#, JavaScript, OCaml",
+    cells: [["yes", "reachable objects stay alive"], ["yes", "objects live while referenced"], ["part", "memory-safe; behavior is collection-specific"], ["part", "races compile; guarantees vary by language"]],
+    price: "Tracing work, pauses, extra memory",
+  },
+  {
+    name: "Reference counting",
+    langs: "Swift classes, Objective-C, CPython",
+    cells: [["yes", "the count keeps objects alive"], ["yes", "the count keeps objects alive"], ["part", "memory-safe; behavior is collection-specific"], ["part", "Swift 6 checks; the others generally do not"]],
+    price: "Retain/release traffic; ARC cycles need weak links; CPython also has cyclic GC",
+  },
+  {
+    name: "Manual + tools",
+    langs: "C, C++, Zig",
+    cells: [["no", "ASan may find it in an executed path"], ["no", "ASan may find it in an executed path"], ["no", "sanitizers or warnings catch some cases"], ["no", "TSan may find it in an executed path"]],
+    price: "Detection is incomplete; bugs can reach production",
+  },
+  {
+    name: "Borrow checking",
+    langs: "Safe Rust",
+    cells: [["yes", "ownership checked at compile time"], ["yes", "lifetimes checked at compile time"], ["yes", "aliasing checked at compile time"], ["yes", "aliasing plus `Send` and `Sync`"]],
+    price: "Annotations and some safe programs rejected",
+  },
+];
+
+const langs: { name: string; called: string; cells: Cell[]; status: string; syntax: string[]; refs: string; hatch: string }[] = [
+  {
+    name: "Rust",
+    called: "ownership and borrow checker (`rustc_borrowck`)",
+    cells: [["yes", "ownership and moves"], ["yes", "lifetimes"], ["yes", "exclusive mutation"], ["yes", "aliasing plus `Send`, `Sync`"]],
+    status: "Stable NLL; Polonius Alpha is nightly-default",
+    syntax: ["&T", "&mut T", "'a"],
+    refs: "Yes, with lifetime parameters (`'a`)",
+    hatch: "`unsafe`; `RefCell` stays safe by checking borrows at run time",
+  },
+  {
+    name: "Swift",
+    called: "exclusivity, ownership/lifetime checking, and data isolation",
+    cells: [["yes", "ARC; consumed noncopyable values are checked"], ["yes", "ARC plus lifetime-checked nonescaping references"], ["part", "copy-on-write; indices and some accesses can be invalidated"], ["yes", "Swift 6 data isolation; some enforcement is dynamic"]],
+    status: "Stable in Swift 6.4",
+    syntax: ["inout", "borrowing", "consuming", "~Copyable", "~Escapable", "Ref", "MutableRef"],
+    refs: "Yes, through `Ref`, `MutableRef`, and lifetime-dependent types such as `Span`",
+    hatch: "`Unsafe*Pointer`, `nonisolated(unsafe)`",
+  },
+  {
+    name: "Mojo",
+    called: "lifetime checking with origins",
+    cells: [["yes", "`x^` ownership transfer is checked"], ["yes", "origins constrain reference lifetimes"], ["part", "direct `List` references are tracked; iterator coverage is incomplete"], ["no", "no language-level data-race guarantee"]],
+    status: "1.2.0 (22 October 2026)",
+    syntax: ["mut", "var", "x^", "ref [origin]"],
+    refs: "Yes, through origin parameters (`Pointer`, `Span`)",
+    hatch: "`UnsafePointer`, `UnsafeAnyOrigin`, `UntrackedOrigin`",
+  },
+  {
+    name: "Hylo",
+    called: "Law of Exclusivity",
+    cells: [["yes", "consumed bindings checked"], ["yes", "no first-class references"], ["yes", "exclusivity"], ["na", "concurrency semantics are still being designed"]],
+    status: "Research, pre-release",
+    syntax: ["let", "inout", "sink", "set"],
+    refs: "No: values are projected, not referenced",
+    hatch: "Unsafe pointer types",
+  },
+  {
+    name: "Austral",
+    called: "linearity checker",
+    cells: [["yes", "linear values used exactly once"], ["yes", "borrows tied to a region"], ["yes", "one `&!` at a time"], ["na", "no threads yet"]],
+    status: "Experimental",
+    syntax: ["&[T, R]", "&![T, R]"],
+    refs: "Only inside the region `R` that created them",
+    hatch: "Unsafe modules (FFI)",
+  },
+  {
+    name: "Ada SPARK",
+    called: "ownership policy (GNATprove)",
+    cells: [["yes", "moved access values become unusable"], ["yes", "ownership rules and proof"], ["part", "container rules and proof obligations"], ["yes", "statically excluded under Ravenscar or Jorvik restrictions"]],
+    status: "Industrial (AdaCore)",
+    syntax: ["access T", "access all T", "access constant T", "X'Access"],
+    refs: "Anonymous access types borrow or observe; storage in composites is restricted",
+    hatch: "`SPARK_Mode => Off`",
+  },
+  {
+    name: "Move",
+    called: "reference safety (bytecode verifier)",
+    cells: [["yes", "moves checked"], ["yes", "references never stored"], ["yes", "exclusive `&mut`"], ["na", "no threads"]],
+    status: "Production (Sui, Aptos)",
+    syntax: ["&T", "&mut T", "has copy, drop"],
+    refs: "No: references cannot be stored",
+    hatch: "No source-level hatch; VM native functions are trusted",
+  },
+  {
+    name: "C#",
+    called: "ref safety",
+    cells: [["yes", "GC prevents premature reclamation"], ["yes", "GC; `ref` escape is checked"], ["part", "collection mutation often throws at run time"], ["no", "races compile"]],
+    status: "Stable ref safety; C# 15",
+    syntax: ["ref", "scoped", "ref struct"],
+    refs: "`ref` fields only in a `ref struct`",
+    hatch: "`unsafe`, pointers",
+  },
+  {
+    name: "D",
+    called: "`scope` checks + ownership/borrowing (`@live`)",
+    cells: [["part", "`@live` functions only"], ["part", "`scope` checks in `@safe` code"], ["no", "not generally container-aware"], ["no", "`shared` races can compile"]],
+    status: "Opt-in `@live`; `scope` escape analysis under `@safe` with `-preview=dip1000`",
+    syntax: ["scope", "return scope", "@live"],
+    refs: "Yes; `scope` references are prevented from escaping",
+    hatch: "`@system`, `@trusted`",
+  },
+  {
+    name: "C++ (Clang)",
+    called: "lifetime safety analysis",
+    cells: [["part", "warnings catch some cases"], ["part", "`-Wlifetime-safety` warnings"], ["part", "experimental invalidation warnings"], ["no", "TSan may find executed races"]],
+    status: "Experimental in Clang 23",
+    syntax: ["[[clang::lifetimebound]]", "[[gsl::Owner]]", "[[gsl::Pointer]]"],
+    refs: "Partly tracked intra-procedurally; annotations improve precision",
+    hatch: "Unannotated calls and other analysis gaps",
+  },
+  {
+    name: "OxCaml",
+    called: "modes",
+    cells: [["yes", "GC; `unique` consumption is checked"], ["yes", "GC; `local` cannot escape its region"], ["part", "memory-safe; logical invalidation is API-specific"], ["yes", "contention and portability modes"]],
+    status: "Jane Street's OCaml branch",
+    syntax: ["@ local", "@ unique", "@ once", "@ portable", "@ contended"],
+    refs: "`local` values cannot escape their region; `stack_` requires stack allocation",
+    hatch: "`Obj.magic`",
+  },
+];
+
+// ---------- Polonius ----------
+const pcSig = "fn get_default<'r>(map: &'r mut HashMap<K, V>, key: K) -> &'r mut V";
+const pcCode = [
+  "match map.get_mut(&key) {",
+  "  Some(value) => value,",
+  "  None => {",
+  "    map.insert(key, V::default());",
+  "    map.get_mut(&key).unwrap()",
+  "  }",
+  "}",
+];
+const pcPanels: { title: string; verdict: string; ok: boolean; question: string; answer: string; bands: [number, number][]; notes: Record<number, string> }[] = [
+  {
+    title: "NLL (stable)",
+    verdict: "✗ error E0499",
+    ok: false,
+    question: "Asks: where must the relevant regions be live?",
+    answer: "Its constraints keep L0 live across both match arms.",
+    bands: [[0, 6]],
+    notes: { 0: "loan L0 starts", 1: "return ties it to 'r", 3: "✗ *map still borrowed" },
+  },
+  {
+    title: "Polonius Alpha (nightly)",
+    verdict: "✓ compiles",
+    ok: true,
+    question: "Asks: can L0 reach this point in the constraint graph?",
+    answer: "It cannot reach the None arm's insert.",
+    bands: [[0, 1], [6, 6]],
+    notes: { 0: "loan L0 starts", 1: "L0 reaches the result", 3: "✓ L0 is not live here", 6: "L0 may reach the caller" },
+  },
+];
+
+const timeline: { when: string; what: string; lane: "stable" | "polonius"; planned?: boolean }[] = [
+  { when: "2015", what: "Rust 1.0: lexical borrow checker", lane: "stable" },
+  { when: "2017", what: "RFC 2094 proposes NLL", lane: "stable" },
+  { when: "Apr 2018", what: "Polonius proposed, in Datalog", lane: "polonius" },
+  { when: "Dec 2018", what: "NLL ships with Rust 2018 (1.31)", lane: "stable" },
+  { when: "2019", what: "NLL on the 2015 edition (1.36)", lane: "stable" },
+  { when: "2022", what: "Old checker fully removed (1.63)", lane: "stable" },
+  { when: "Oct 2023", what: "A new rustc-based Polonius roadmap is published", lane: "polonius" },
+  { when: "Aug 2025", what: "The implementation later named Polonius Alpha lands", lane: "polonius" },
+  { when: "6 Aug 2026", what: "Alpha becomes the default on nightly", lane: "polonius" },
+  { when: "End of 2026", what: "Alpha on stable (target)", lane: "polonius", planned: true },
+  { when: "After Alpha", what: "No concrete schedule for further Polonius feature work", lane: "polonius", planned: true },
+];
+
+// ---------- NLL vs Polonius ----------
+const versus: [string, string, string, string][] = [
+  ["Practical difference", "Tracks where regions must be live; this can keep a loan active across unrelated branches", "Tracks whether each specific loan can reach each CFG point, accepting more safe branch-sensitive code", "Tracks which loans each origin contains at every CFG point"],
+  ["Question", "Where must each region be live?", "Can this loan reach this CFG point?", "Which loans can each origin contain here?"],
+  ["Core representation", "Regions as sets of CFG points", "Localized (region, point) constraint graph plus NLL data", "Sets of loans in origins at each point"],
+  ["Algorithm", "Region inference over the CFG", "Constraint-graph reachability approximates loan liveness", "Flow-sensitive Datalog rules to a fixpoint"],
+  ["Problem case #3", "Rejected", "Accepted", "Accepted"],
+  ["Lending iterators", "Rejected", "Accepted", "Accepted"],
+  ["Linked-list cursor", "Rejected", "Rejected", "Accepted"],
+  ["Measured compile time", "Baseline", "2026 sample: +1.4% mean; a large-function outlier reached 2.5×", "Historically too slow for production"],
+  ["Status", "Stable since 2018", "Nightly default; stable targeted end of 2026", "Nightly flag only"],
+  ["Nightly flag", "`-Zpolonius=off`", "`-Zpolonius=next`", "`-Zpolonius=legacy`"],
+];
+
+type Verdict = "ok" | "err" | "bug";
+const results: { group: string; cases: { name: string; what: string; v: [Verdict, Verdict, Verdict] }[] }[] = [
+  {
+    group: "Real bugs: every checker must reject them",
+    cases: [
+      { name: "Use after move", what: "E0382", v: ["bug", "bug", "bug"] },
+      { name: "Dangling reference", what: "E0597", v: ["bug", "bug", "bug"] },
+      { name: "Iterator invalidation", what: "E0502", v: ["bug", "bug", "bug"] },
+      { name: "Data race", what: "E0499", v: ["bug", "bug", "bug"] },
+    ],
+  },
+  {
+    group: "Safe, accepted since NLL",
+    cases: [
+      { name: "Borrow ends after its last possible use", what: "let first = &v[0]; println!(…); v.push(4)", v: ["ok", "ok", "ok"] },
+      { name: "Two-phase borrow", what: "v.push(v.len())", v: ["ok", "ok", "ok"] },
+    ],
+  },
+  {
+    group: "Safe, needs Polonius Alpha",
+    cases: [
+      { name: "A. get_default", what: "NLL problem case #3", v: ["err", "ok", "ok"] },
+      { name: "B. reborrow", what: "smallest example", v: ["err", "ok", "ok"] },
+      { name: "C. first_zero_or_push", what: "same shape, with a Vec", v: ["err", "ok", "ok"] },
+      { name: "D. Filter::next", what: "filtering lending iterator", v: ["err", "ok", "ok"] },
+    ],
+  },
+  {
+    group: "Safe, accepted only by legacy Datalog in these tests",
+    cases: [
+      { name: "E. last_mut", what: "walk to the last node", v: ["err", "err", "ok"] },
+      { name: "F. find_slot", what: "stop at the first node ≥ target", v: ["err", "err", "ok"] },
+      { name: "G. conditional", what: "advance the cursor on a condition", v: ["err", "err", "ok"] },
+    ],
+  },
+];
+const verdict: Record<Verdict, [string, string, string]> = {
+  ok: ["✓", "text-emerald-600", "accepted"],
+  err: ["✗", "text-red-600", "rejected"],
+  bug: ["✗", "text-gray-400", "rejected, correctly"],
+};
+
+const tryCmd = `curl -O https://karolinagorna.net/downloads/borrowck-cases.rs
+rustc +stable  --edition=2024 --crate-type=lib borrowck-cases.rs                    # NLL: 10 errors
+rustc +nightly --edition=2024 --crate-type=lib -Zpolonius=next   borrowck-cases.rs  # Alpha: 4 errors
+rustc +nightly --edition=2024 --crate-type=lib -Zpolonius=legacy borrowck-cases.rs  # Datalog: 0 errors`;
+const tryCmdHtml = await highlightCode("bash", tryCmd);
+---
+
+<BaseLayout title="Borrow Checker (Rust VS the World)" toc>
+  <p class="mono-eyebrow mb-1"><span class="text-accent-blue">$</span> rustc --explain E0499 # who owns this?</p>
+  <h1 class="glitch is-intro mb-8 text-3xl font-bold tracking-tight text-brand-text" data-text="Borrow Checker (Rust VS the World)">Borrow Checker (Rust VS the World)</h1>
+
+  <!-- ====== WHAT IT IS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// no garbage collector, no dangling pointers</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="What a borrow checker is">What a borrow checker is</h2>
+    <figure class={defBox}>
+      <p class="mb-1 text-sm font-bold text-brand-text">Definition</p>
+      <blockquote class="text-sm leading-relaxed text-brand-body">
+        The borrow checker is the part of the Rust compiler that verifies that references do not outlive the data they point to and that accesses do not conflict while a borrow is live. Together with ownership and Rust's type system, it makes safe Rust memory-safe without requiring a garbage collector. Interior-mutability types such as <code class={icSm}>Cell</code>, <code class={icSm}>RefCell</code>, atomics, and mutexes enforce controlled mutation through a shared reference.
+      </blockquote>
+      <figcaption class="mt-2 text-xs text-brand-muted">
+        See: <a href="https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html" target="_blank" rel="noopener" class={link}>The Rust Programming Language, References and Borrowing</a>.
+      </figcaption>
+    </figure>
+
+    <h3 class="mb-1 text-lg font-semibold text-brand-text">Four bugs it prevents</h3>
+    <p class="mb-4 text-sm text-brand-muted">
+      Classic memory-safety failures of C and C++. Each card shows a program with the bug, the rule it breaks, and the error rustc reports instead of compiling it. These guarantees apply to safe Rust; <code class={icSm}>unsafe</code> code must uphold the same invariants manually.
+    </p>
+    <div class="mb-12 grid gap-4 *:min-w-0 md:grid-cols-2">
+      {bugCards.map((b) => (
+        <article class="flex flex-col rounded-xl border border-brand-border bg-white p-4">
+          <h4 class="font-semibold text-brand-text">{b.title}</h4>
+          <p class="mb-3 font-mono text-xs text-brand-muted">rule broken: {b.rule}</p>
+          <div class={codeBoxSm} set:html={b.html} />
+          <p class="mt-2 font-mono text-[11px] leading-snug text-red-700">{b.error}</p>
+          <p class="mt-3 text-sm text-brand-body"><span class="font-semibold text-brand-text">Without the check:</span> {b.without}</p>
+        </article>
+      ))}
+    </div>
+
+    <h3 class="mb-1 text-lg font-semibold text-brand-text">How it decides: read, write, own</h3>
+    <p class="mb-4 text-sm text-brand-muted">
+      A useful teaching model tracks what <code class={icSm}>v</code> is allowed to do at each line. Borrowing <code class={icSm}>v</code> removes permissions until the reference's last possible use on that path. Rustc's implementation uses MIR regions, loans, and control-flow data rather than literal R/W/O tokens.
+    </p>
+    <figure class="mb-2 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <p class="mb-3 text-sm font-semibold text-brand-text">
+        Can <code class={icSm}>v.push(4)</code> run? Same four lines, with lines 3 and 4 swapped.
+      </p>
+      <svg viewBox="0 0 900 310" class="h-auto w-full min-w-[760px]" role="img" aria-labelledby="perm-title perm-desc">
+        <title id="perm-title">Can v.push(4) run? Permissions on v in two orders</title>
+        <desc id="perm-desc">Two panels with the same four lines, lines 3 and 4 swapped. Line 2 borrows v[0] into first, so v lends its Write and Own permissions to first until first's last use. Left, rejected with E0502: v.push(4) on line 3 needs Write, but first is still used on line 4, so Write is still lent. Right, accepted: first's last use is line 3, v gets Write and Own back, and v.push(4) on line 4 runs.</desc>
+        <g font-family="Inter, sans-serif">
+          {permPanels.map((p, side) => {
+            const x0 = side * 460;
+            const y = (i: number) => 100 + i * 46;
+            return (
+              <g>
+                <rect x={x0} y="0" width="440" height="310" rx="12" fill="#FAFAFA" stroke="#E4E4E7" />
+                <text x={x0 + 16} y="27" font-size="13" font-weight="700" fill={p.ok ? "#15803D" : "#B91C1C"}>{p.title}</text>
+                <text x={x0 + 16} y="47" font-size="11" fill="#52525B">{p.sub}</text>
+                <text x={x0 + 16} y="74" font-size="9.5" fill="#71717A">line</text>
+                <text x={x0 + 44} y="74" font-size="9.5" fill="#71717A">code</text>
+                <text x={x0 + 236} y="74" font-size="9.5" fill="#71717A">v may</text>
+                <rect x={x0 + 10} y={y(1) - 20} width="420" height={y(p.lastUse) - y(1) + 40} rx="8" fill="rgba(217,119,6,0.10)" stroke="#D97706" stroke-dasharray="4 3" />
+                <rect x={x0 + 36} y={y(p.push) - 15} width="272" height="30" rx="7" fill="none" stroke={p.ok ? "#16A34A" : "#DC2626"} stroke-width="1.8" />
+                {p.rows.map(([code, perms, note, verdict], i) => (
+                  <g>
+                    <text x={x0 + 24} y={y(i) + 4} font-size="11" fill="#A1A1AA" text-anchor="middle">{i + 1}</text>
+                    <text x={x0 + 44} y={y(i) + 4} font-size="11.5" fill="#27272A" font-family={mono}>{code}</text>
+                    {["R", "W", "O"].map((perm, j) => {
+                      const held = perms.includes(perm);
+                      const cx = x0 + 236 + j * 24;
+                      return (
+                        <g>
+                          <rect x={cx} y={y(i) - 10} width="20" height="20" rx="4" fill={held ? "#DCFCE7" : "#F4F4F5"} stroke={held ? "#16A34A" : "#D4D4D8"} stroke-width="1.1" />
+                          <text x={cx + 10} y={y(i) + 4} font-size="11" font-weight="700" text-anchor="middle" fill={held ? "#166534" : "#A1A1AA"}>{perm}</text>
+                          {!held && <line x1={cx + 3} y1={y(i) + 7} x2={cx + 17} y2={y(i) - 7} stroke="#A1A1AA" stroke-width="1.1" />}
+                        </g>
+                      );
+                    })}
+                    {note && (
+                      <text x={x0 + 316} y={y(i) - 2} font-size="9.5" font-weight={note.startsWith("last use") ? "700" : "400"} fill={note.startsWith("last use") ? "#2563EB" : "#52525B"}>{note}</text>
+                    )}
+                    {verdict && (
+                      <text x={x0 + 316} y={y(i) + 11} font-size="9.5" font-weight={/^[✗✓]/.test(verdict) ? "700" : "400"} fill={verdict.startsWith("✗") ? "#B91C1C" : verdict.startsWith("✓") ? "#15803D" : "#52525B"}>{verdict}</text>
+                    )}
+                  </g>
+                ))}
+                <rect x={x0 + 16} y="281" width="14" height="14" rx="3" fill="#DCFCE7" stroke="#16A34A" />
+                <text x={x0 + 23} y="292" font-size="9" font-weight="700" text-anchor="middle" fill="#166534">R</text>
+                <text x={x0 + 36} y="292" font-size="9.5" fill="#52525B">allowed</text>
+                <rect x={x0 + 92} y="281" width="14" height="14" rx="3" fill="#F4F4F5" stroke="#D4D4D8" />
+                <text x={x0 + 99} y="292" font-size="9" font-weight="700" text-anchor="middle" fill="#A1A1AA">W</text>
+                <line x1={x0 + 94} y1="293" x2={x0 + 104} y2="283" stroke="#A1A1AA" />
+                <text x={x0 + 112} y="292" font-size="9.5" fill="#52525B">lent to first</text>
+                <rect x={x0 + 196} y="283" width="12" height="10" rx="2" fill="rgba(217,119,6,0.18)" stroke="#D97706" stroke-dasharray="3 2" />
+                <text x={x0 + 214} y="292" font-size="9.5" fill="#9A3412">first borrows v</text>
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+      <figcaption class="mt-3 text-sm text-brand-muted">
+        R = read, W = write, O = own (move or free). Model from the <a href="https://rust-book.cs.brown.edu/ch04-02-references-and-borrowing.html" target="_blank" rel="noopener" class={link}>Brown University Rust Book</a>.
+      </figcaption>
+    </figure>
+  </section>
+
+  <!-- ====== ACROSS LANGUAGES ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// rust vs the world</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Borrow checkers across languages">Borrow checkers across languages</h2>
+    <p class="mb-3 text-sm text-brand-muted">
+      How languages without a borrow checker handle the same failure modes. “Invalidated reference / iterator” means using a reference, view, index, or iterator after collection mutation; exact behavior is API-specific.
+    </p>
+    <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[1040px] table-fixed text-[12.5px]">
+        <colgroup>
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[140px]" />
+        </colgroup>
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50 align-bottom">
+            <th class="sticky left-0 z-10 border-r border-gray-100 bg-gray-50 px-3 py-2.5 text-left font-semibold text-brand-text">Approach</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Languages</th>
+            {bugCols.map((c) => <th class="px-3 py-2.5 text-left font-semibold text-brand-text">{c}</th>)}
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Price</th>
+          </tr>
+        </thead>
+        <tbody>
+          {approaches.map((a, i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i === approaches.length - 1 ? "bg-amber-50" : i % 2 === 1 ? "bg-gray-50" : "bg-white"]}>
+              <td class="sticky left-0 z-10 border-r border-gray-100 bg-inherit px-3 py-2.5 align-top font-semibold text-brand-text">{a.name}</td>
+              <td class="px-3 py-2.5 align-top text-brand-body">{a.langs}</td>
+              {a.cells.map(([m, note]) => (
+                <td class="px-3 py-2.5 align-top text-brand-body">
+                  <span class={`mr-1 text-sm font-bold ${marks[m][1]}`} title={marks[m][2]}>{marks[m][0]}</span>{note}
+                </td>
+              ))}
+              <td class="px-3 py-2.5 align-top text-brand-body">{a.price}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <figcaption class="border-t border-gray-100 px-4 py-3 text-xs text-brand-muted">
+        <span class="font-bold text-emerald-600">✓</span> prevented in the language's safe subset, <span class="font-bold text-amber-600">◐</span> caught at run time or only in some cases, <span class="font-bold text-gray-400">—</span> not prevented. ASan and TSan only find bugs on paths that execute while instrumented.
+      </figcaption>
+    </figure>
+
+    <p class="mb-3 text-sm text-brand-muted">Languages with a borrow checker or a similar compile-time check, on the same four bugs:</p>
+    <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[1030px] table-fixed text-[12.5px]">
+        <colgroup>
+          <col class="w-[100px]" />
+          <col class="w-[170px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[150px]" />
+          <col class="w-[160px]" />
+        </colgroup>
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50 align-bottom">
+            <th class="sticky left-0 z-10 border-r border-gray-100 bg-gray-50 px-3 py-2.5 text-left font-semibold text-brand-text">Language</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Called</th>
+            {bugCols.map((c) => <th class="px-3 py-2.5 text-left font-semibold text-brand-text">{c}</th>)}
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {langs.map((l, i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i === 0 ? "bg-amber-50" : i % 2 === 1 ? "bg-gray-50" : "bg-white"]}>
+              <td class="sticky left-0 z-10 border-r border-gray-100 bg-inherit px-3 py-2.5 align-top font-semibold text-brand-text">{l.name}</td>
+              <td class="px-3 py-2.5 align-top text-brand-body">
+                {segs(l.called).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+              </td>
+              {l.cells.map(([m, note]) => (
+                <td class="px-3 py-2.5 align-top text-brand-body">
+                  <span class={`mr-1 text-sm font-bold ${marks[m][1]}`} title={marks[m][2]}>{marks[m][0]}</span>{segs(note).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+                </td>
+              ))}
+              <td class="px-3 py-2.5 align-top text-brand-body">{l.status}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <figcaption class="border-t border-gray-100 px-4 py-3 text-xs text-brand-muted">
+        <span class="font-bold text-emerald-600">✓</span> prevented in the language's safe or checked subset, <span class="font-bold text-amber-600">◐</span> caught at run time or only in some cases, <span class="font-bold text-gray-400">—</span> not prevented, <span class="font-bold text-gray-400">n/a</span> no implemented shared-memory threading model. Unsafe code and trusted native boundaries are excluded. Status as of 19 November 2026.
+      </figcaption>
+    </figure>
+
+    <p class="mb-3 text-sm text-brand-muted">How each one is written:</p>
+    <figure class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[1000px] table-fixed text-[12.5px]">
+        <colgroup>
+          <col class="w-[100px]" />
+          <col class="w-[340px]" />
+          <col class="w-[300px]" />
+          <col class="w-[260px]" />
+        </colgroup>
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50 align-bottom">
+            <th class="sticky left-0 z-10 border-r border-gray-100 bg-gray-50 px-3 py-2.5 text-left font-semibold text-brand-text">Language</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Syntax</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">References in structs</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Escape hatch</th>
+          </tr>
+        </thead>
+        <tbody>
+          {langs.map((l, i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i === 0 ? "bg-amber-50" : i % 2 === 1 ? "bg-gray-50" : "bg-white"]}>
+              <td class="sticky left-0 z-10 border-r border-gray-100 bg-inherit px-3 py-2.5 align-top font-semibold text-brand-text">{l.name}</td>
+              <td class="px-3 py-2.5 align-top">
+                <div class="flex flex-wrap gap-1">
+                  {l.syntax.map((s) => <code class={icSm}>{s}</code>)}
+                </div>
+              </td>
+              {[l.refs, l.hatch].map((v) => (
+                <td class="px-3 py-2.5 align-top text-brand-body">
+                  {segs(v).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  </section>
+
+  <!-- ====== NLL ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// rustc_borrowck</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="NLL, today's borrow checker">NLL, today's borrow checker</h2>
+    <div class={defBox}>
+      <p class="mb-1 text-sm font-bold text-brand-text">Definition</p>
+      <p class="text-sm leading-relaxed text-brand-body">
+        <strong class="text-brand-text">NLL</strong> (non-lexical lifetimes) has powered Rust's borrow checker since 2018. It infers the control-flow-graph points where a region must be live, subject to use, outlives, and drop constraints. In a straight-line example this often lets a borrow end after the reference's last possible use instead of at the end of its enclosing block.
+      </p>
+    </div>
+
+    <figure class="overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 900 272" class="h-auto w-full min-w-[760px]" role="img" aria-labelledby="pipe-title pipe-desc">
+        <title id="pipe-title">Where the borrow checker runs in rustc, and its six steps</title>
+        <desc id="pipe-desc">Top row: source, AST, HIR with type checking, THIR, MIR, then the highlighted borrowck stage, then MIR optimizations and LLVM. Below is a simplified view of borrow checking: renumber regions, type-check MIR to collect outlives constraints, compute liveness, infer regions, compute loans in scope, and check accesses. Polonius Alpha adds localized constraint-graph reachability to improve loan-liveness information while retaining the rest of the MIR borrow checker.</desc>
+        <defs>
+          <marker id="pipe-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#71717A" />
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif">
+          {[
+            [10, 92, "source", "main.rs"],
+            [120, 92, "AST", "parse, expand"],
+            [230, 92, "HIR", "resolve, typeck"],
+            [340, 92, "THIR", "typed tree"],
+            [450, 92, "MIR", "control-flow graph"],
+            [560, 110, "borrowck", "rustc_borrowck"],
+            [688, 92, "MIR opts", "inline, simplify"],
+            [798, 92, "LLVM", "machine code"],
+          ].map(([x, w, t, s], i) => (
+            <g>
+              <rect x={x} y="16" width={w} height="44" rx="8" fill={i === 5 ? "#FFF7ED" : "#FAFAFA"} stroke={i === 5 ? "#D97706" : "#A1A1AA"} stroke-width={i === 5 ? 1.8 : 1.1} />
+              <text x={Number(x) + Number(w) / 2} y="35" font-size="12" font-weight="700" text-anchor="middle" fill={i === 5 ? "#9A3412" : "#27272A"}>{t}</text>
+              <text x={Number(x) + Number(w) / 2} y="50" font-size="9" text-anchor="middle" fill="#71717A">{s}</text>
+              {i < 7 && <line x1={Number(x) + Number(w) + 2} y1="38" x2={i === 4 ? 557 : i === 5 ? 685 : Number(x) + Number(w) + 16} y2="38" stroke="#71717A" stroke-width="1.3" marker-end="url(#pipe-a)" />}
+            </g>
+          ))}
+          <line x1="615" y1="60" x2="615" y2="96" stroke="#D97706" stroke-width="1.3" stroke-dasharray="4 3" />
+          <rect x="10" y="96" width="880" height="166" rx="12" fill="rgba(217,119,6,0.04)" stroke="#D97706" stroke-width="1.2" stroke-dasharray="6 4" />
+          <text x="24" y="116" font-size="11" font-weight="700" fill="#9A3412">inside borrowck, for each function body</text>
+          {[
+            ["1", "Renumber", "a fresh variable for", "every lifetime"],
+            ["2", "Type-check MIR", "collect outlives", "'a: 'b at point p"],
+            ["3", "Liveness", "regions of live", "locals cover those points"],
+            ["4", "Region inference", "smallest set of", "points per region"],
+            ["5", "Loans in scope", "forward dataflow", "over the CFG"],
+            ["6", "Check accesses", "conflicts and moves", "E0499, E0502, E0382…"],
+          ].map(([n, t, a, b], i) => {
+            const x = 24 + i * 146;
+            return (
+              <g>
+                <rect x={x} y="132" width="132" height="62" rx="8" fill="#FFFFFF" stroke="#D97706" stroke-width="1.2" />
+                <circle cx={x + 14} cy="146" r="8" fill="#D97706" />
+                <text x={x + 14} y="146" font-size="9.5" font-weight="700" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">{n}</text>
+                <text x={x + 26} y="150" font-size="11" font-weight="700" fill="#27272A">{t}</text>
+                <text x={x + 66} y="169" font-size="9.5" text-anchor="middle" fill="#52525B">{a}</text>
+                <text x={x + 66} y="183" font-size="9.5" text-anchor="middle" fill="#52525B">{b}</text>
+                {i < 5 && <line x1={x + 133} y1="163" x2={x + 144} y2="163" stroke="#71717A" stroke-width="1.3" marker-end="url(#pipe-a)" />}
+              </g>
+            );
+          })}
+          <rect x="460" y="126" width="290" height="74" rx="10" fill="none" stroke="#7C3AED" stroke-width="1.5" stroke-dasharray="5 3" />
+          <text x="605" y="218" font-size="10.5" font-weight="700" fill="#6D28D9" text-anchor="middle">Polonius Alpha uses localized constraint-graph reachability</text>
+          <text x="605" y="233" font-size="10" fill="#6D28D9" text-anchor="middle">to refine loan liveness inside the existing MIR borrow checker</text>
+          <text x="24" y="252" font-size="10" fill="#71717A">One function at a time: a call is checked against the callee's signature, never its body.</text>
+        </g>
+      </svg>
+      <figcaption class="mt-3 text-sm text-brand-muted">Where NLL runs in rustc, and its six steps.</figcaption>
+    </figure>
+  </section>
+
+  <!-- ====== POLONIUS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// "neither a borrower nor a lender be"</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Polonius, the next borrow checker">Polonius, the next borrow checker</h2>
+    <div class={defBox}>
+      <p class="mb-1 text-sm font-bold text-brand-text">Definition</p>
+      <p class="text-sm leading-relaxed text-brand-body">
+        <strong class="text-brand-text">Polonius Alpha</strong> is the next iteration of Rust's borrow checker and is the default on nightly. NLL infers where regions must be live; Alpha uses reachability through a localized graph of regions and control-flow points to approximate where each loan may be live. This is more precise for common branch-sensitive cases, but it is not the fully flow-sensitive legacy Polonius analysis.
+      </p>
+      <p class="mt-2 text-sm text-brand-body">
+        Two implementations can be selected on nightly: <strong class="text-brand-text">legacy Datalog Polonius</strong> (the original flow-sensitive rules, historically too slow for production) and <strong class="text-brand-text">Polonius Alpha</strong> (a rustc-native implementation that landed in 2025 and is the stabilization candidate). Neither accepts a strict superset of the other.
+      </p>
+    </div>
+
+    <figure class="mb-8 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 900 318" class="h-auto w-full min-w-[760px]" role="img" aria-labelledby="pc-title pc-desc">
+        <title id="pc-title">NLL problem case #3 under NLL and under Polonius</title>
+        <desc id="pc-desc">The same match twice. Line 1 calls map.get_mut, creating loan L0; line 2, the Some arm, returns value; lines 3 to 6 are the None arm, which calls map.insert on line 4. Left, NLL's region constraints keep L0 live across both arms, so map.insert is error E0499. Right, Polonius Alpha's localized constraint graph does not carry L0 to the insert in the None arm, so the function compiles.</desc>
+        <g font-family="Inter, sans-serif">
+          {pcPanels.map((p, side) => {
+            const x0 = side * 460;
+            const y = (i: number) => 116 + i * 26;
+            return (
+              <g>
+                <rect x={x0} y="0" width="440" height="318" rx="12" fill="#FAFAFA" stroke="#E4E4E7" />
+                <text x={x0 + 16} y="28" font-size="13" font-weight="700" fill="#27272A">{p.title}</text>
+                <rect x={x0 + 318} y="12" width="106" height="24" rx="12" fill={p.ok ? "#DCFCE7" : "#FEE2E2"} />
+                <text x={x0 + 371} y="28" font-size="11" font-weight="700" text-anchor="middle" fill={p.ok ? "#15803D" : "#B91C1C"}>{p.verdict}</text>
+                <text x={x0 + 16} y="50" font-size="11" fill="#52525B">{p.question}</text>
+                <text x={x0 + 16} y="67" font-size="11" font-weight="700" fill={p.ok ? "#15803D" : "#B91C1C"}>{p.answer}</text>
+                <text x={x0 + 16} y="92" font-size="9.5" fill="#71717A" font-family={mono}>{pcSig.split("'r").map((s, i) => (<>{i > 0 && <tspan fill="#B45309" font-weight="700">'r</tspan>}{s}</>))}</text>
+                {p.bands.map(([a, b]) => (
+                  <rect x={x0 + 30} y={y(a) - 12} width="250" height={y(b) - y(a) + 24} rx="7" fill="rgba(217,119,6,0.12)" stroke="#D97706" stroke-dasharray="4 3" />
+                ))}
+                <rect x={x0 + 30} y={y(3) - 12} width="250" height="24" rx="7" fill="none" stroke={p.ok ? "#16A34A" : "#DC2626"} stroke-width="1.8" />
+                {pcCode.map((line, i) => {
+                  const indent = line.length - line.trimStart().length;
+                  const note = p.notes[i] ?? "";
+                  const mark = note[0];
+                  return (
+                    <g>
+                      <text x={x0 + 18} y={y(i) + 4} font-size="10.5" fill="#A1A1AA" text-anchor="middle">{i + 1}</text>
+                      <text x={x0 + 40 + indent * 6.6} y={y(i) + 4} font-size="11" fill="#27272A" font-family={mono}>{line.trimStart()}</text>
+                      {note && (
+                        <text x={x0 + 292} y={y(i) + 4} font-size="10.5" font-weight={mark === "✗" || mark === "✓" ? "700" : "400"} fill={mark === "✗" ? "#B91C1C" : mark === "✓" ? "#15803D" : "#52525B"}>{note}</text>
+                      )}
+                    </g>
+                  );
+                })}
+                <rect x={x0 + 16} y="297" width="12" height="10" rx="2" fill="rgba(217,119,6,0.18)" stroke="#D97706" stroke-dasharray="3 2" />
+                <text x={x0 + 34} y="306" font-size="10" fill="#9A3412">loan L0 (map.get_mut) is live</text>
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+      <figcaption class="mt-3 text-sm text-brand-muted">
+        NLL problem case #3: rejected in a test with stable rustc 1.99.1, accepted by nightly 2026-11-18, where Polonius Alpha is the default. Rust 1.100.0, released 12 November 2026, still uses NLL. Workaround on stable: <code class={icSm}>map.entry(key).or_default()</code>.
+      </figcaption>
+    </figure>
+
+    <ol class="space-y-0 border-l-2 border-brand-border pl-5">
+      {timeline.map((t) => (
+        <li class="relative pb-3 last:pb-0">
+          <span class:list={["absolute -left-[27px] top-1 h-3 w-3 rounded-full border-2", t.lane === "stable" ? "border-accent-blue bg-accent-blue" : t.planned ? "border-purple-400 bg-brand-bg" : "border-purple-400 bg-purple-400"]}></span>
+          <p class="text-sm text-brand-body">
+            <span class="mr-2 font-mono text-xs font-semibold text-brand-text">{t.when}</span>
+            <span class:list={["mr-2 rounded px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider", t.lane === "stable" ? "bg-accent-blue/15 text-accent-blue" : "bg-purple-400/15 text-purple-300"]}>{t.lane === "stable" ? "stable rustc" : t.planned ? "planned" : "polonius"}</span>
+            {segs(t.what).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+          </p>
+        </li>
+      ))}
+    </ol>
+  </section>
+
+  <!-- ====== NLL VS POLONIUS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// nll vs polonius</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="NLL vs Polonius in detail">NLL vs Polonius in detail</h2>
+    <div class="mb-4 rounded-xl bg-accent-green/15 p-4 text-sm leading-relaxed text-brand-body sm:p-5">
+      <strong class="text-brand-text">Loan:</strong> the compiler's record of a borrow. A loan is <strong class="text-brand-text">active</strong> at a control-flow point while the borrowed reference might still be used there. Conflicting operations are forbidden during that time—for example, mutating a value while an immutable loan is active.
+    </div>
+    <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[820px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80">
+            <th class="w-40 px-3 py-2.5 text-left font-semibold text-brand-text"></th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">NLL <span class="font-normal text-brand-muted">(stable)</span></th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Polonius Alpha <span class="font-normal text-brand-muted">(nightly default)</span></th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Datalog Polonius <span class="font-normal text-brand-muted">(legacy)</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {versus.map(([aspect, ...cells], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2.5 align-top font-medium text-brand-text">{segs(aspect).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}</td>
+              {cells.map((c) => (
+                <td class:list={["px-3 py-2.5 align-top", c === "Accepted" ? "font-semibold text-emerald-700" : c === "Rejected" ? "font-semibold text-red-700" : "text-brand-body"]}>
+                  {segs(c).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <figcaption class="border-t border-gray-100 px-4 py-3 text-xs text-brand-muted">
+        The Alpha timing is a July 2026 measurement over the 20,000 most-downloaded crates, not a guaranteed cost: the mean regression was 1.4%, 95% of crates were below 5%, and one very large function reached about 2.5×. Source: <a href="https://blog.rust-lang.org/2026/08/04/enabling-polonius-alpha-on-nightly/" target="_blank" rel="noopener" class={link}>Rust Blog, Enabling Polonius Alpha on nightly</a>.
+      </figcaption>
+    </figure>
+
+    <h3 class="mb-3 text-lg font-semibold text-brand-text">The same idea on MIR</h3>
+    <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 900 380" class="h-auto w-full min-w-[760px]" role="img" aria-labelledby="cfg-title cfg-desc">
+        <title id="cfg-title">The loan of let b = &amp;mut *a under NLL and under Polonius Alpha</title>
+        <desc id="cfg-desc">The same four-block control-flow graph twice. bb0 creates b, issuing loan bw0, and branches to bb1, the if arm that returns b, and bb2, the else arm that borrows a again; both join in bb3, which returns. Left, NLL's constraints keep the loan live in both arms, so bb2's borrow of a is error E0499. Right, Polonius Alpha does not carry the loan into bb2, where b is dead, so the program is accepted.</desc>
+        <defs>
+          <marker id="cfg-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#71717A" />
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif">
+          {[0, 460].map((x0, side) => {
+            const live = side === 0 ? [true, true, true, true] : [true, true, false, true];
+            const nodes: [number, number, string, string, string][] = [
+              [x0 + 120, 46, "bb0", "b = &mut *a", "issues loan bw0"],
+              [x0 + 20, 146, "bb1 (if)", "_4 = &mut *b", "returns through b"],
+              [x0 + 240, 146, "bb2 (else)", "_4 = &mut *a", "borrows *a again"],
+              [x0 + 120, 246, "bb3", "return &mut *_4", "the caller gets '1"],
+            ];
+            return (
+              <g>
+                <rect x={x0} y="0" width="440" height="380" rx="12" fill="#FAFAFA" stroke="#E4E4E7" />
+                <text x={x0 + 16} y="26" font-size="12.5" font-weight="700" fill={side === 0 ? "#B91C1C" : "#15803D"}>
+                  {side === 0 ? "NLL: constraints keep the loan live in both arms" : "Polonius Alpha: the loan is not live in the else arm"}
+                </text>
+                <g stroke="#71717A" stroke-width="1.4" fill="none">
+                  <line x1={x0 + 170} y1="100" x2={x0 + 115} y2="144" marker-end="url(#cfg-a)" />
+                  <line x1={x0 + 270} y1="100" x2={x0 + 325} y2="144" marker-end="url(#cfg-a)" />
+                  <line x1={x0 + 110} y1="200" x2={x0 + 165} y2="244" marker-end="url(#cfg-a)" />
+                  <line x1={x0 + 330} y1="200" x2={x0 + 275} y2="244" marker-end="url(#cfg-a)" />
+                </g>
+                {nodes.map(([x, y, name, stmt, note], i) => (
+                  <g>
+                    <rect x={x} y={y} width="180" height="54" rx="9" fill={live[i] ? "#FFEDD5" : "#FFFFFF"} stroke={i === 2 ? (side === 0 ? "#DC2626" : "#16A34A") : live[i] ? "#EA580C" : "#A1A1AA"} stroke-width={i === 2 ? 2 : 1.3} />
+                    <text x={x + 10} y={y + 17} font-size="10" font-weight="700" fill="#52525B">{name}</text>
+                    <text x={x + 10} y={y + 33} font-size="11.5" fill="#27272A" font-family={mono}>{stmt}</text>
+                    <text x={x + 10} y={y + 47} font-size="9.5" fill="#71717A">{note}</text>
+                  </g>
+                ))}
+                <circle cx={x0 + 420} cy="146" r="11" fill={side === 0 ? "#DC2626" : "#16A34A"} />
+                <text x={x0 + 420} y="146" font-size="12" font-weight="700" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">{side === 0 ? "✗" : "✓"}</text>
+                {side === 0 ? (
+                  <g font-size="10.5">
+                    <text x={x0 + 16} y="328" fill="#B91C1C" font-weight="700">bb2 borrows *a while bw0 is in scope: E0499</text>
+                    <text x={x0 + 16} y="346" fill="#52525B">region of bw0 = {"{bb0[0..=7], bb1[0..=4], bb2[0..=1], bb3[0..=6]}"}</text>
+                    <text x={x0 + 16} y="362" fill="#52525B">plus end('1): every point, because b is returned on one path</text>
+                  </g>
+                ) : (
+                  <g font-size="10.5">
+                    <text x={x0 + 16} y="328" fill="#15803D" font-weight="700">b is dead in bb2, so no live origin holds bw0 there</text>
+                    <text x={x0 + 16} y="346" fill="#52525B">bw0 ∈ 'b at bb0[2];  'b ⊆ '_4 in bb1 (through _6);</text>
+                    <text x={x0 + 16} y="362" fill="#52525B">'_4 ⊆ '1 in bb3: the loan reaches the caller only via bb1</text>
+                  </g>
+                )}
+                <rect x={x0 + 300} y="306" width="12" height="10" rx="2" fill="#FFEDD5" stroke="#EA580C" />
+                <text x={x0 + 318} y="315" font-size="9.5" fill="#9A3412">bw0 live</text>
+              </g>
+            );
+          })}
+        </g>
+      </svg>
+      <figcaption class="mt-3 text-sm text-brand-muted">
+        Real MIR blocks and NLL region (<code class={icSm}>-Zdump-mir=nll</code>) for <code class={icSm}>let b = &amp;mut *a; if true {"{ b }"} else {"{ a }"}</code>.
+      </figcaption>
+    </figure>
+
+    <h3 class="mb-3 text-lg font-semibold text-brand-text">Thirteen programs, three verdicts</h3>
+    <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[720px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80">
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Program</th>
+            <th class="px-3 py-2.5 text-left font-semibold text-brand-text">What it does</th>
+            <th class="px-3 py-2.5 text-center font-semibold text-brand-text">NLL</th>
+            <th class="px-3 py-2.5 text-center font-semibold text-brand-text">Alpha</th>
+            <th class="px-3 py-2.5 text-center font-semibold text-brand-text">Datalog</th>
+          </tr>
+        </thead>
+        <tbody>
+          {results.map((g) => (
+            <>
+              <tr class="border-b border-gray-100 bg-gray-50/80">
+                <td colspan="5" class="px-3 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-wider text-brand-muted">{g.group}</td>
+              </tr>
+              {g.cases.map((c) => (
+                <tr class="border-b border-gray-100">
+                  <td class="whitespace-nowrap px-3 py-2 align-top font-medium text-brand-text">{c.name}</td>
+                  <td class="px-3 py-2 align-top text-brand-body"><code class={icSm}>{c.what}</code></td>
+                  {c.v.map((v) => (
+                    <td class="px-3 py-2 text-center align-top">
+                      <span class={`text-base font-bold ${verdict[v][1]}`} title={verdict[v][2]}>{verdict[v][0]}</span>
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </>
+          ))}
+        </tbody>
+      </table>
+      <figcaption class="border-t border-gray-100 px-4 py-3 text-xs text-brand-muted">
+        <span class="font-bold text-emerald-600">✓</span> accepted, <span class="font-bold text-red-600">✗</span> rejected although safe, <span class="font-bold text-gray-400">✗</span> rejected because of a real bug. NLL: rustc 1.99.1. Alpha (<code class={icSm}>-Zpolonius=next</code>) and Datalog (<code class={icSm}>-Zpolonius=legacy</code>): nightly 2026-11-18.
+      </figcaption>
+    </figure>
+
+    <h3 class="mb-3 text-lg font-semibold text-brand-text">Try it</h3>
+    <p class="mb-3 text-sm text-brand-body">
+      <a href="/downloads/borrowck-cases.rs" download class={link}>borrowck-cases.rs</a> holds programs A to G.
+    </p>
+    <div class={codeBoxSm} set:html={tryCmdHtml} />
+  </section>
+
+  <!-- ====== QUIZ ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// cargo check --all-answers</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Quiz: the borrow checker">Quiz: the borrow checker</h2>
+    <p class="mb-6 text-brand-body">
+      A self-check on everything above, from easy to hard. Nothing is saved, so run it as often as you like. Answer with a click, or with the keyboard (<code class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[13px]">1-4</code> / <code class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[13px]">A-D</code> to answer, arrows to move).
+    </p>
+
+    <BorrowCheckerQuiz client:visible />
+  </section>
+</BaseLayout>
