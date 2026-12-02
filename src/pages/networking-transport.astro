@@ -1,0 +1,608 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import CloudBox from "../components/CloudBox.astro";
+import CloudArrow from "../components/CloudArrow.astro";
+import "../styles/cloud-svg.css";
+
+const link = "text-accent-blue underline underline-offset-2 transition-colors hover:text-accent-emerald";
+const ic = "whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text";
+const segs = (s: string) => s.split("`").map((t, i) => ({ t, code: i % 2 === 1 }));
+
+const C = {
+  blue: "#185fa5",
+  purple: "#534ab7",
+  teal: "#0f6e56",
+  green: "#3b6d11",
+  amber: "#854f0b",
+  coral: "#993c1d",
+  red: "#dc2626",
+  slate: "#475569",
+};
+
+// ---------- Transport comparison ----------
+const transportRows: [string, string, string, string][] = [
+  [
+    "Handshake RTT",
+    "1 RTT (SYN / SYN-ACK / ACK); +1 RTT for TLS 1.3 = 2 RTT",
+    "0 RTT (connectionless)",
+    "1 RTT cold (transport + TLS 1.3 merged); 0-RTT resumed (replayable!)",
+  ],
+  [
+    "Ordering & HoL Blocking",
+    "Strict byte-stream order; 1 lost packet stalls ALL multiplexed HTTP/2 streams",
+    "Unordered datagrams; app handles loss/order",
+    "Independent streams inside 1 connection; loss stalls only the affected stream",
+  ],
+  [
+    "Encryption & Ossification",
+    "Headers plaintext → middleboxes inspect/drop new TCP options",
+    "Plaintext unless wrapped (DTLS / WireGuard)",
+    "Transport headers + ACKs encrypted; middleboxes see only UDP + short header",
+  ],
+  [
+    "Connection Migration",
+    "Tied to 4-tuple `(srcIP, srcPort, dstIP, dstPort)` → Wi-Fi→5G drops connection",
+    "Stateless",
+    "Identified by `Connection ID` → survives IP/NAT rebinding without reconnect",
+  ],
+  [
+    "HTTP Mapping",
+    "HTTP/1.1 (1 req/conn or pipelining) & HTTP/2 (binary frames, HPACK, TCP HoL)",
+    "DNS, VoIP, gaming, WireGuard",
+    "HTTP/3 (QPACK header compression, no transport HoL)",
+  ],
+];
+
+// ---------- TLS & Public Key hard details ----------
+const tlsRows: [string, string, string][] = [
+  [
+    "Hybrid Encryption",
+    "Asymmetric crypto (X25519 / RSA / ECDSA) is ~1000× slower than symmetric",
+    "TLS uses asymmetric crypto ONLY for key agreement + server AuthN, then switches to AEAD (`AES-256-GCM` or `ChaCha20-Poly1305`) via HKDF",
+  ],
+  [
+    "Forward Secrecy (ECDHE)",
+    "Ephemeral Diffie-Hellman keys per session, discarded after handshake",
+    "TLS 1.3 removed static RSA key exchange: stealing the server's private key later cannot decrypt previously recorded traffic",
+  ],
+  [
+    "0-RTT Early Data",
+    "Client sends app data in first flight using PSK from a prior session",
+    "NOT replay-safe across servers: only allow idempotent `GET` requests, never state-changing operations",
+  ],
+  [
+    "PKI & Revocation",
+    "Server presents X.509 cert chain signed by a trusted Root CA",
+    "Validate hostname (SAN) + chain + expiry; Certificate Transparency (CT) detects rogue CAs; OCSP stapling avoids client-side revocation lookup leaks",
+  ],
+  [
+    "mTLS (Mutual TLS)",
+    "Server ALSO requests and verifies the client's X.509 certificate",
+    "Core building block of Zero Trust service meshes (SPIFFE/SPIRE): authenticates both endpoints at L4/L5 before L7 runs",
+  ],
+];
+
+// ---------- Network components ----------
+const netRows: [string, string, string, string][] = [
+  [
+    "L2 Switch",
+    "L2 (Frames)",
+    "Forwards by MAC address table + 802.1Q VLAN isolation",
+    "Does not route across IP subnets; broadcast domain boundary is L3",
+  ],
+  [
+    "Router / OpenWrt",
+    "L3 (Packets)",
+    "Routes IP prefixes (OSPF/BGP), runs NAT/masquerade, stateful `nftables` firewall, DHCP/DNS",
+    "`OpenWrt` brings Linux `netifd`, VLANs, WireGuard & SQM/CAKE (anti-bufferbloat) to embedded routers; `VyOS`/`FRR`/`OPNsense` cover DC/edge routing",
+  ],
+  [
+    "NAT / Stateful Firewall",
+    "L3–L4",
+    "Rewrites `src/dst IP:port` via conntrack table; drops unsolicited inbound packets",
+    "NAT is address sharing, NOT a security architecture; symmetric NAT breaks P2P/UDP hole punching",
+  ],
+  [
+    "L4 Load Balancer",
+    "L4 (TCP/UDP)",
+    "Distributes connections by 5-tuple hash; supports DSR (Direct Server Return) & TLS passthrough",
+    "Very high throughput, low latency, but blind to HTTP paths/headers/cookies",
+  ],
+  [
+    "L7 Reverse Proxy / WAF",
+    "L7 (HTTP/gRPC)",
+    "Terminates TLS, routes by host/path, enforces rate limits, AuthN/AuthZ, header hygiene (Envoy, Nginx)",
+    "Sees plaintext payload; must preserve `X-Forwarded-For` safely (strip untrusted client headers!)",
+  ],
+  [
+    "API / LLM Router",
+    "L7 (App)",
+    "Routes model/API calls across providers with fallback, quota, token accounting (e.g. OpenRouter, Envoy AI Gateway)",
+    "Adds unified auth/billing and failover, but introduces an extra trust hop for sensitive prompts",
+  ],
+  [
+    "VPN (WireGuard / IPsec)",
+    "L3 Tunnel",
+    "Encapsulates IP packets in authenticated encrypted UDP (`Noise_IK` in WireGuard)",
+    "WireGuard is stateless-looking (silent drop on bad MAC, ~4k LoC, kernel-space); still needs Zero Trust L7 AuthZ inside",
+  ],
+];
+
+// ---------- Functional server types ----------
+const serverRows: [string, string, string, string][] = [
+  [
+    "Web / Edge / CDN",
+    "Stateless",
+    "TLS termination, static assets, HTTP/3 edge caching",
+    "Network bandwidth / TLS handshakes",
+  ],
+  [
+    "Application / API",
+    "Stateless (ideally)",
+    "Business logic, AuthZ, orchestration; scales horizontally behind LB",
+    "CPU, GC pauses, downstream DB/RPC latency",
+  ],
+  [
+    "Database (OLTP / OLAP)",
+    "Stateful",
+    "ACID transactions & durability (Postgres) or columnar analytics (ClickHouse)",
+    "Disk IOPS, write locks, replication lag",
+  ],
+  [
+    "Cache (Redis / Memcached)",
+    "Ephemeral state",
+    "Sub-ms RAM key-value reads, rate-limit counters, session stores",
+    "Memory eviction, cache stampede (thundering herd)",
+  ],
+  [
+    "Message Broker (Kafka / NATS)",
+    "Durable log / queue",
+    "Decouples producers/consumers, absorbs traffic spikes, replayable event streams",
+    "Consumer lag, partition skew, poison-pill messages",
+  ],
+];
+
+// ---------- Data-serialization comparison ----------
+const serRows: [string, string, string, string, string, string][] = [
+  [
+    "JSON",
+    "Text",
+    "No",
+    "No",
+    "Universal, human-readable, self-describing",
+    "No binary type (Base64 +33%), IEEE-754 loses precision > 2^53, repeats keys on every object",
+  ],
+  [
+    "CBOR (RFC 8949)",
+    "Binary",
+    "No",
+    "No",
+    "Compact JSON superset + native bytes/tags; deterministic CBOR (CDE) supports canonical crypto signing (COSE, WebAuthn)",
+    "Smaller ecosystem than JSON; still carries field keys unless integer keys are used",
+  ],
+  [
+    "MessagePack",
+    "Binary",
+    "No",
+    "No",
+    "Drop-in binary JSON, very compact for small payloads",
+    "No standard canonical form; less typed than CBOR tags",
+  ],
+  [
+    "Protobuf",
+    "Binary",
+    "Yes (`.proto`)",
+    "No",
+    "Numeric field tags + varint encoding; strong forward/backward evolution; default for gRPC",
+    "Not canonical (field order & unknown fields vary → never sign raw Protobuf bytes directly)",
+  ],
+  [
+    "Apache Avro",
+    "Binary",
+    "Yes (JSON schema)",
+    "No",
+    "No per-field tags on wire (smallest for bulk records); schema registry handles reader/writer evolution",
+    "Reader MUST have exact writer schema to decode; poor fit for ad-hoc RPC",
+  ],
+  [
+    "FlatBuffers / Cap'n Proto",
+    "Binary",
+    "Yes (IDL)",
+    "Yes",
+    "Zero-copy random access directly from mmap/packet buffer via vtable offsets (no parse/alloc step)",
+    "Larger wire size than Protobuf (alignment padding + offsets); stricter schema evolution",
+  ],
+];
+---
+
+<BaseLayout
+  title="Networking, Transport & Data Formats"
+  description="Technical cheat sheet on TCP, UDP, QUIC, HTTP/1.1–3, TLS 1.3, public-key encryption, network components (OpenWrt, L2–L7), server deployment & functional models, and data-serialization formats."
+  toc
+>
+  <p class="mono-eyebrow mb-1"><span class="text-accent-blue">$</span> ss -tulnp && openssl s_client -tls1_3 -connect host:443</p>
+  <h1 class="glitch is-intro mb-6 text-3xl font-bold tracking-tight text-brand-text" data-text="Networking, Transport & Data Formats">
+    Networking, Transport &amp; Data Formats
+  </h1>
+
+  <!-- ====== 0. MASTER OVERVIEW ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// from struct in memory to packets on the wire</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="End-to-end wire path">End-to-end wire path</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 350" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="nw-title nw-desc">
+        <title id="nw-title">End-to-end path: serialization, TLS 1.3, transport, network devices, and server stack</title>
+        <desc id="nw-desc">Five stages from left to right: 1 Data Serialization (JSON, CBOR, Protobuf, FlatBuffers), 2 Application and TLS 1.3 (HTTP/2-3, gRPC, Public-Key ECDHE + X.509 + AEAD), 3 Transport (TCP, UDP, QUIC), 4 Network Components (L2 Switch, OpenWrt/NAT/Firewall, BGP Router, L4/L7 Proxy), and 5 Server Stack (Bare-metal, VM, Container, Serverless running Web, App, DB, Cache, Queue).</desc>
+        <defs>
+          <marker id="nw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <text class="divider-label" x="102" y="22" text-anchor="middle">1. SERIALIZATION</text>
+        <text class="divider-label" x="300" y="22" text-anchor="middle">2. APP + TLS 1.3</text>
+        <text class="divider-label" x="498" y="22" text-anchor="middle">3. TRANSPORT</text>
+        <text class="divider-label" x="696" y="22" text-anchor="middle">4. NETWORK (L2–L7)</text>
+        <text class="divider-label" x="896" y="22" text-anchor="middle">5. SERVER STACK</text>
+
+        <CloudBox x={16}  y={38} w={172} h={108} cls="c-amber"  title="Wire Format"   lines={["JSON / CBOR", "Protobuf / Avro", "FlatBuffers (0-copy)", "bytes ↔ struct"]} />
+        <CloudBox x={214} y={38} w={172} h={108} cls="c-purple" title="HTTP + TLS 1.3" lines={["HTTP/2 · HTTP/3 · gRPC", "X25519 ECDHE + X.509", "AEAD (AES-GCM)", "forward secrecy"]} />
+        <CloudBox x={412} y={38} w={172} h={108} cls="c-blue"   title="TCP / UDP / QUIC" lines={["TCP: ordered stream", "UDP: raw datagram", "QUIC: 1-RTT, no HoL", "Conn ID migration"]} />
+        <CloudBox x={610} y={38} w={172} h={108} cls="c-teal"   title="Net Components" lines={["L2 Switch · VLAN", "OpenWrt / NAT / FW", "BGP L3 Router", "L4 LB · L7 Proxy"]} />
+        <CloudBox x={808} y={38} w={176} h={108} cls="c-green"  title="Servers"       lines={["Bare / VM / MicroVM", "Container / Isolate", "Web · App · DB", "Cache · Queue"]} />
+
+        <CloudArrow d="M189 92 L212 92" color={C.amber}  marker="nw" n="1" badge={[200, 72]} />
+        <CloudArrow d="M387 92 L410 92" color={C.purple} marker="nw" n="2" badge={[398, 72]} />
+        <CloudArrow d="M585 92 L608 92" color={C.blue}   marker="nw" n="3" badge={[596, 72]} />
+        <CloudArrow d="M783 92 L806 92" color={C.teal}   marker="nw" n="4" badge={[794, 72]} />
+
+        <!-- Encapsulation strip -->
+        <rect x="16" y="178" width="968" height="122" rx="12" class="os-world" />
+        <text class="frame-title" x="30" y="198">PACKET ENCAPSULATION ON THE WIRE (OUTERMOST → INNERMOST)</text>
+
+        <CloudBox x={30}  y={216} w={156} h={68} cls="c-stage"  title="L2 Ethernet"    lines={["src/dst MAC · VLAN"]} />
+        <CloudBox x={198} y={216} w={156} h={68} cls="c-teal"   title="L3 IPv4 / IPv6" lines={["src/dst IP · TTL"]} />
+        <CloudBox x={366} y={216} w={170} h={68} cls="c-blue"   title="L4 TCP / UDP"   lines={["src/dst Port · seq/CID"]} />
+        <CloudBox x={548} y={216} w={200} h={68} cls="c-purple" title="TLS 1.3 / QUIC" lines={["AEAD ciphertext + tag"]} />
+        <CloudBox x={760} y={216} w={210} h={68} cls="c-amber"  title="L7 Payload"     lines={["HTTP frame + Protobuf/JSON"]} />
+
+        <!-- Semantic color key (applies to every diagram on this page) -->
+        {[
+          [16,  "c-stage",  "L1–L2 / Hardware"],
+          [166, "c-teal",   "L3 IP / Routing"],
+          [304, "c-blue",   "L4 Transport"],
+          [432, "c-purple", "TLS / Crypto"],
+          [556, "c-amber",  "L7 App / Wire Format"],
+          [726, "c-green",  "Compute / App Data"],
+          [894, "c-red",    "Loss / Fault"],
+        ].map(([x, cls, label]) => (
+          <g class={cls as string}>
+            <rect x={x as number} y="320" width="12" height="12" rx="3" stroke-width="1.2" />
+            <text class="ts" x={(x as number) + 18} y="326" dominant-baseline="central" fill="#334155" style="font-size:11px">{label}</text>
+          </g>
+        ))}
+      </svg>
+    </figure>
+  </section>
+
+  <!-- ====== 1. TRANSPORT PROTOCOLS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// tcp vs udp vs quic (http/1.1 → http/3)</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Transport Protocols">Transport Protocols</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 290" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="tr-title tr-desc">
+        <title id="tr-title">TCP + TLS 1.3 (2 RTT, HoL blocking) vs QUIC / HTTP/3 (1 RTT, independent streams)</title>
+        <desc id="tr-desc">Left panel: TCP + TLS 1.3 requires 1 RTT for SYN/SYN-ACK and 1 RTT for TLS ClientHello/ServerHello before sending HTTP/2 data; a single lost TCP packet stalls every multiplexed stream. Right panel: QUIC merges transport and TLS 1.3 into 1 RTT over UDP (0-RTT on resume), and packet loss only stalls its own stream.</desc>
+        <defs>
+          <marker id="tr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <!-- Left: TCP + TLS 1.3 -->
+        <rect x="16" y="14" width="468" height="262" rx="12" class="os-world" />
+        <text class="frame-title" x="32" y="34" style="fill:#185fa5">TCP + TLS 1.3 (HTTP/2) — 2 RTT cold</text>
+        <text class="divider-label" x="76"  y="56" text-anchor="middle">CLIENT</text>
+        <text class="divider-label" x="424" y="56" text-anchor="middle">SERVER</text>
+        <line x1="76"  y1="64" x2="76"  y2="236" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="424" y1="64" x2="424" y2="236" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+        <CloudArrow d="M78 86 L422 98"   color={C.blue}   marker="tr" label={[250, 78,  "SYN", "middle"]} />
+        <CloudArrow d="M422 114 L78 126" color={C.blue}   marker="tr" label={[250, 108, "SYN-ACK  (1 RTT done)", "middle"]} />
+        <CloudArrow d="M78 148 L422 160" color={C.purple} marker="tr" label={[250, 140, "ACK + TLS ClientHello (key_share)", "middle"]} />
+        <CloudArrow d="M422 178 L78 190" color={C.purple} marker="tr" label={[250, 172, "ServerHello + Cert + Finished  (2 RTT)", "middle"]} />
+        <CloudArrow d="M78 214 L422 224" color={C.green}  marker="tr" label={[250, 206, "HTTP/2 App Data (all streams share 1 TCP seq)", "middle"]} />
+        <text class="ts" x="32" y="258" fill="#991b1b" style="font-size:11px;font-weight:600">1 lost TCP segment → kernel stalls ALL HTTP/2 streams (HoL blocking)</text>
+
+        <!-- Right: QUIC -->
+        <rect x="516" y="14" width="468" height="262" rx="12" class="os-world" />
+        <text class="frame-title" x="532" y="34" style="fill:#0f6e56">QUIC over UDP (HTTP/3) — 1 RTT cold / 0-RTT resume</text>
+        <text class="divider-label" x="576" y="56" text-anchor="middle">CLIENT</text>
+        <text class="divider-label" x="924" y="56" text-anchor="middle">SERVER</text>
+        <line x1="576" y1="64" x2="576" y2="236" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="924" y1="64" x2="924" y2="236" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+        <CloudArrow d="M578 92 L922 106"  color={C.purple} marker="tr" label={[750, 82,  "QUIC Initial + TLS ClientHello (+ 0-RTT if PSK)", "middle"]} />
+        <CloudArrow d="M922 128 L578 142" color={C.purple} marker="tr" label={[750, 120, "ServerHello + Cert + Finished  (1 RTT done)", "middle"]} />
+        <CloudArrow d="M578 174 L922 184" color={C.green}  marker="tr" label={[750, 166, "Stream 1 (independent delivery)", "middle"]} />
+        <CloudArrow d="M578 206 L922 216" color={C.red}    marker="tr" dashed label={[750, 198, "Stream 3 (loss here does NOT stall Stream 1)", "middle"]} />
+        <text class="ts" x="532" y="258" fill="#085041" style="font-size:11px;font-weight:600">Connection ID survives Wi-Fi → 5G IP change; headers encrypted</text>
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://datatracker.ietf.org/doc/html/rfc9000" target="_blank" rel="noopener noreferrer" class={link}>RFC 9000 (QUIC)</a>,{" "}
+        <a href="https://datatracker.ietf.org/doc/html/rfc9114" target="_blank" rel="noopener noreferrer" class={link}>RFC 9114 (HTTP/3)</a>,{" "}
+        <a href="https://datatracker.ietf.org/doc/html/rfc9293" target="_blank" rel="noopener noreferrer" class={link}>RFC 9293 (TCP)</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[760px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-40 px-3 py-2.5 font-semibold">Property</th>
+            <th class="px-3 py-2.5 font-semibold">TCP</th>
+            <th class="px-3 py-2.5 font-semibold">UDP</th>
+            <th class="px-3 py-2.5 font-semibold">QUIC (UDP + TLS 1.3)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {transportRows.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(a).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(c).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 2. PUBLIC KEY ENCRYPTION & TLS 1.3 ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// asymmetric key agreement → symmetric aead</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Public Key Encryption & TLS 1.3">Public Key Encryption &amp; TLS 1.3</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 280" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="tls-title tls-desc">
+        <title id="tls-title">TLS 1.3 1-RTT Handshake workflow</title>
+        <desc id="tls-desc">Client generates an ephemeral X25519 key pair and sends ClientHello with key_share and SNI. Server generates its ephemeral key pair, computes shared secret via ECDHE, derives handshake keys with HKDF, and replies with ServerHello plus encrypted Certificate, CertificateVerify signature over the handshake transcript, and Finished MAC. Client verifies the X.509 chain and transcript signature, derives application AEAD keys, sends Finished, and exchanges encrypted data.</desc>
+        <defs>
+          <marker id="tls" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <CloudBox x={16}  y={16} w={224} h={64} cls="c-blue"  title="Client" lines={["ephemeral (c_priv, c_pub)", "holds Root CA store"]} />
+        <CloudBox x={760} y={16} w={224} h={64} cls="c-green" title="Server" lines={["ephemeral (s_priv, s_pub)", "holds X.509 cert + privkey"]} />
+
+        <line x1="128" y1="80" x2="128" y2="264" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="872" y1="80" x2="872" y2="264" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+        <CloudArrow d="M130 112 L870 112" color={C.blue}   marker="tls" n="1" badge={[156, 112]} label={[500, 99,  "ClientHello: cipher suites + SNI + key_share (c_pub: X25519 / X25519MLKEM768)", "middle"]} />
+        <CloudArrow d="M870 154 L130 154" color={C.purple} marker="tls" n="2" badge={[844, 154]} label={[500, 141, "ServerHello (s_pub)  →  both compute ECDHE(c_priv, s_pub) → HKDF handshake keys", "middle"]} />
+        <CloudArrow d="M870 192 L130 192" color={C.purple} marker="tls" n="3" badge={[844, 192]} dashed label={[500, 179, "{EncryptedExtensions, Certificate (X.509), CertificateVerify (signed transcript), Finished}", "middle"]} />
+        <CloudArrow d="M130 230 L870 230" color={C.green}  marker="tls" n="4" badge={[156, 230]} label={[500, 217, "Verify CA chain + SAN + sig → {Finished} + AEAD App Data (AES-256-GCM / ChaCha20)", "middle"]} />
+
+        <text class="ts" x="500" y="262" text-anchor="middle" fill="#475569" style="font-size:11px">
+          {"{...}"} = encrypted under handshake keys. Ephemeral keys are zeroed → Forward Secrecy.
+        </text>
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://www.cloudflare.com/learning/ssl/transport-layer-security-tls/" target="_blank" rel="noopener noreferrer" class={link}>Cloudflare TLS</a>,{" "}
+        <a href="https://www.cloudflare.com/learning/ssl/how-does-public-key-encryption-work/" target="_blank" rel="noopener noreferrer" class={link}>Cloudflare Public Key Encryption</a>,{" "}
+        <a href="https://datatracker.ietf.org/doc/html/rfc8446" target="_blank" rel="noopener noreferrer" class={link}>RFC 8446 (TLS 1.3)</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[720px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-44 px-3 py-2.5 font-semibold">Mechanism</th>
+            <th class="px-3 py-2.5 font-semibold">How it works</th>
+            <th class="px-3 py-2.5 font-semibold">Security Consequence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tlsRows.map(([k, a, b], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 3. NETWORK COMPONENTS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// l2 switches, openwrt routers, bgp &amp; l4/l7 proxies</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Network Components">Network Components</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 180" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="nc-title nc-desc">
+        <title id="nc-title">Packet path across L2, L3 (OpenWrt/BGP), L4, and L7 network components</title>
+        <desc id="nc-desc">Six components left to right: L2 Switch (MAC/VLAN), Edge Router / OpenWrt (L3 IP, NAT, nftables, SQM), Internet BGP (AS-path routing), L4 Load Balancer (DSR/TCP passthrough), L7 Reverse Proxy or API/LLM Router (TLS termination, Envoy/OpenRouter), and Backend service.</desc>
+        <defs>
+          <marker id="nc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <CloudBox x={16}  y={24} w={142} h={92} cls="c-stage" title="L2 Switch"      lines={["MAC table", "802.1Q VLAN", "same subnet"]} />
+        <CloudBox x={180} y={24} w={152} h={92} cls="c-teal"  title="OpenWrt / FW"   lines={["L3 IP + NAT", "nftables · SQM", "WireGuard"]} />
+        <CloudBox x={354} y={24} w={142} h={92} cls="c-teal"  title="BGP Router"     lines={["AS-path", "L3 prefixes", "FRR / VyOS"]} />
+        <CloudBox x={518} y={24} w={144} h={92} cls="c-blue"  title="L4 Load Bal"    lines={["5-tuple hash", "DSR / passthru", "no TLS term"]} />
+        <CloudBox x={684} y={24} w={156} h={92} cls="c-amber" title="L7 Proxy / Rtr" lines={["TLS term · WAF", "Envoy / Nginx", "API/LLM router"]} />
+        <CloudBox x={862} y={24} w={122} h={92} cls="c-green" title="Backend"        lines={["App / DB", "private VPC"]} />
+
+        <CloudArrow d="M159 70 L178 70" color={C.slate} marker="nc" />
+        <CloudArrow d="M333 70 L352 70" color={C.teal}  marker="nc" />
+        <CloudArrow d="M497 70 L516 70" color={C.teal}  marker="nc" />
+        <CloudArrow d="M663 70 L682 70" color={C.blue}  marker="nc" />
+        <CloudArrow d="M841 70 L860 70" color={C.amber} marker="nc" />
+
+        <text class="ts" x="87"  y="146" text-anchor="middle" fill="#475569" style="font-size:11px">L2 frames</text>
+        <text class="ts" x="256" y="146" text-anchor="middle" fill="#0f6e56" style="font-size:11px">L3 LAN ↔ WAN</text>
+        <text class="ts" x="425" y="146" text-anchor="middle" fill="#0f6e56" style="font-size:11px">L3 packets</text>
+        <text class="ts" x="590" y="146" text-anchor="middle" fill="#185fa5" style="font-size:11px">L4 TCP/UDP</text>
+        <text class="ts" x="762" y="146" text-anchor="middle" fill="#854f0b" style="font-size:11px">L7 HTTP/gRPC</text>
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://openwrt.org/docs/start" target="_blank" rel="noopener noreferrer" class={link}>OpenWrt Docs</a>,{" "}
+        <a href="https://docs.frrouting.org/" target="_blank" rel="noopener noreferrer" class={link}>FRRouting</a>,{" "}
+        <a href="https://www.wireguard.com/protocol/" target="_blank" rel="noopener noreferrer" class={link}>WireGuard</a>,{" "}
+        <a href="https://openrouter.ai/docs" target="_blank" rel="noopener noreferrer" class={link}>OpenRouter</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[780px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-40 px-3 py-2.5 font-semibold">Component</th>
+            <th class="w-28 px-3 py-2.5 font-semibold">Layer</th>
+            <th class="px-3 py-2.5 font-semibold">What it inspects / rewrites</th>
+            <th class="px-3 py-2.5 font-semibold">Hard Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {netRows.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top font-mono text-xs text-brand-muted">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{segs(c).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 4. TYPES OF SERVERS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// deployment models × functional roles</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Types of Servers">Types of Servers</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 220" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="sv-title sv-desc">
+        <title id="sv-title">Server deployment models: isolation vs density spectrum</title>
+        <desc id="sv-desc">Five deployment models from strongest hardware isolation on the left to highest density and fastest cold start on the right: Bare Metal, Type-1 VM (KVM), MicroVM (Firecracker), Container (shared Linux kernel with namespaces and cgroups), and Serverless / V8 Isolates.</desc>
+        <defs>
+          <marker id="sv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <text class="divider-label" x="20" y="20">← STRONGER ISOLATION / DEDICATED HARDWARE</text>
+        <text class="divider-label" x="980" y="20" text-anchor="end">HIGHER DENSITY / FASTER COLD START →</text>
+
+        <CloudBox x={16}  y={38} w={176} h={118} cls="c-stage" title="Bare Metal"      lines={["1 OS per physical box", "zero hypervisor tax", "full PCIe / HSM / GPU", "boot: minutes"]} />
+        <CloudBox x={214} y={38} w={176} h={118} cls="c-blue"  title="VM (KVM / ESXi)" lines={["Type-1 hypervisor", "own guest kernel", "VT-x / SEV isolation", "boot: 10–60s"]} />
+        <CloudBox x={412} y={38} w={176} h={118} cls="c-blue"  title="MicroVM"         lines={["Firecracker / Kata", "minimal guest kernel", "virtio-only devices", "boot: ~125ms"]} />
+        <CloudBox x={610} y={38} w={176} h={118} cls="c-teal"  title="Container"       lines={["shared host kernel!", "namespaces + cgroups", "seccomp / AppArmor", "boot: ~50ms"]} />
+        <CloudBox x={808} y={38} w={176} h={118} cls="c-amber" title="FaaS / Isolates" lines={["Lambda / V8 Isolates", "runtime sandbox", "scale-to-zero billing", "boot: <5ms (isolate)"]} />
+
+        <CloudArrow d="M193 97 L212 97" color={C.slate} marker="sv" />
+        <CloudArrow d="M391 97 L410 97" color={C.blue}  marker="sv" />
+        <CloudArrow d="M589 97 L608 97" color={C.blue}  marker="sv" />
+        <CloudArrow d="M787 97 L806 97" color={C.teal}  marker="sv" />
+
+        <text class="ts" x="500" y="192" text-anchor="middle" fill="#475569" style="font-size:11px">
+          Color = isolation boundary: Slate (hardware) · Blue (guest kernel / hypervisor) · Teal (shared host kernel) · Amber (L7 runtime isolate).
+        </text>
+      </svg>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[720px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-44 px-3 py-2.5 font-semibold">Functional Type</th>
+            <th class="w-32 px-3 py-2.5 font-semibold">State</th>
+            <th class="px-3 py-2.5 font-semibold">Role</th>
+            <th class="px-3 py-2.5 font-semibold">Primary Bottleneck / Failure Mode</th>
+          </tr>
+        </thead>
+        <tbody>
+          {serverRows.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top font-mono text-xs text-brand-muted">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{b}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{c}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 5. DATA-SERIALIZATION FORMATS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// json vs cbor vs protobuf vs flatbuffers</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Data-Serialization Formats">Data-Serialization Formats</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 220" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="sr-title sr-desc">
+        <title id="sr-title">Wire layout of {"{ id: 42, ok: true }"} across JSON, CBOR, Protobuf, and FlatBuffers</title>
+        <desc id="sr-desc">Four boxes comparing how the same record id=42, ok=true is encoded on the wire: JSON uses 21 ASCII bytes with repeated key names; CBOR uses 12 binary bytes with major-type tags; Protobuf uses 4 bytes with field numbers and varints; FlatBuffers adds a vtable and aligned offsets for zero-copy random access without parsing.</desc>
+
+        <text class="frame-title" x="16" y="20">SAME RECORD:  {"{ id: 42, ok: true }"}  — WIRE REPRESENTATION</text>
+
+        <CloudBox x={16}  y={38} w={232} h={124} cls="c-stage"  title="JSON (21 B)"          lines={['{"id":42,"ok":true}', "", "ASCII text · no schema", "repeats field names", "must parse full doc"]} />
+        <CloudBox x={264} y={38} w={228} h={124} cls="c-purple" title="CBOR (12 B)"          lines={["a2 62 69 64 18 2a", "62 6f 6b f5", "binary self-describing", "deterministic mode (CDE)"]} />
+        <CloudBox x={508} y={38} w={228} h={124} cls="c-blue"   title="Protobuf (4 B)"       lines={["08 2a 10 01", "(tag#1=42, tag#2=1)", "needs .proto schema", "non-canonical order!"]} />
+        <CloudBox x={752} y={38} w={232} h={124} cls="c-green"  title="FlatBuffers (0-copy)" lines={["[root offset][vtable]", "[aligned fields in-place]", "read buf[off] directly", "0 parse, 0 heap alloc"]} />
+
+        <text class="ts" x="500" y="196" text-anchor="middle" fill="#475569" style="font-size:11px">
+          Color = primary strength: Slate (human text) · Purple (canonical crypto signing) · Blue (compact RPC) · Green (zero-copy memory access).
+        </text>
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://datatracker.ietf.org/doc/html/rfc8949" target="_blank" rel="noopener noreferrer" class={link}>RFC 8949 (CBOR)</a>,{" "}
+        <a href="https://protobuf.dev/programming-guides/encoding/" target="_blank" rel="noopener noreferrer" class={link}>Protobuf Encoding</a>,{" "}
+        <a href="https://flatbuffers.dev/" target="_blank" rel="noopener noreferrer" class={link}>FlatBuffers</a>,{" "}
+        <a href="https://en.wikipedia.org/wiki/Comparison_of_data-serialization_formats" target="_blank" rel="noopener noreferrer" class={link}>Comparison of data-serialization formats</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[820px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-36 px-3 py-2.5 font-semibold">Format</th>
+            <th class="w-20 px-3 py-2.5 font-semibold">Wire</th>
+            <th class="w-28 px-3 py-2.5 font-semibold">Schema</th>
+            <th class="w-20 px-3 py-2.5 font-semibold">0-Copy</th>
+            <th class="px-3 py-2.5 font-semibold">Strength</th>
+            <th class="px-3 py-2.5 font-semibold">Hard Gotcha</th>
+          </tr>
+        </thead>
+        <tbody>
+          {serRows.map(([k, a, b, c, d, e], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top font-mono text-xs text-brand-muted">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top font-mono text-xs text-brand-text">{c.replaceAll("**", "")}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{d.replaceAll("**", "")}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{e.replaceAll("**", "")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</BaseLayout>

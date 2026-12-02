@@ -1,0 +1,16 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import CheatSheetsDirectory from "../components/CheatSheetsDirectory.svelte";
+---
+
+<BaseLayout
+  title="Cheat Sheets"
+  description="Technical cheat sheets on programming languages, Rust internals, hardware roots of trust, cryptography, cloud security, and formal verification."
+>
+  <p class="mono-eyebrow mb-1"><span class="text-accent-blue">$</span> ls ~/cheat-sheets</p>
+  <h1 class="glitch is-intro mb-8 text-3xl font-bold tracking-tight text-brand-text" data-text="Cheat Sheets">
+    Cheat Sheets
+  </h1>
+
+  <CheatSheetsDirectory client:load />
+</BaseLayout>

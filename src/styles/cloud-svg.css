@@ -1,0 +1,97 @@
+.cloud-svg {
+  --purple-50: #eeedfe;
+  --purple-600: #534ab7;
+  --purple-800: #3c3489;
+  --coral-50: #faece7;
+  --coral-600: #993c1d;
+  --coral-800: #712b13;
+  --blue-50: #e6f1fb;
+  --blue-600: #185fa5;
+  --blue-800: #0c447c;
+  --green-50: #eaf3de;
+  --green-600: #3b6d11;
+  --green-800: #27500a;
+  --teal-50: #e1f5ee;
+  --teal-600: #0f6e56;
+  --teal-800: #085041;
+  --amber-50: #faeeda;
+  --amber-600: #854f0b;
+  --amber-800: #633806;
+  --red-50: #fef2f2;
+  --red-600: #dc2626;
+  --red-800: #991b1b;
+}
+
+.cloud-svg .th {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+}
+.cloud-svg .ts {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 400;
+}
+.cloud-svg .frame-title {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  fill: #334155;
+  dominant-baseline: central;
+}
+.cloud-svg .divider-label {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  fill: #64748b;
+}
+.cloud-svg .pill {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.cloud-svg .badge-n {
+  font-family: "Inter", system-ui, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  fill: #ffffff;
+}
+.cloud-svg .os-world {
+  fill: #f6f8fb;
+  stroke: #94a3b8;
+  stroke-width: 1;
+  stroke-dasharray: 6 4;
+}
+
+.cloud-svg .c-stage > rect { fill: #ffffff; stroke: #475569; }
+.cloud-svg .c-stage .th { fill: #1e293b; }
+.cloud-svg .c-stage .ts { fill: #475569; }
+
+.cloud-svg .c-purple > rect { fill: var(--purple-50); stroke: var(--purple-600); }
+.cloud-svg .c-purple .th { fill: var(--purple-800); }
+.cloud-svg .c-purple .ts { fill: var(--purple-600); }
+
+.cloud-svg .c-coral > rect { fill: var(--coral-50); stroke: var(--coral-600); }
+.cloud-svg .c-coral .th { fill: var(--coral-800); }
+.cloud-svg .c-coral .ts { fill: var(--coral-600); }
+
+.cloud-svg .c-blue > rect { fill: var(--blue-50); stroke: var(--blue-600); }
+.cloud-svg .c-blue .th { fill: var(--blue-800); }
+.cloud-svg .c-blue .ts { fill: var(--blue-600); }
+
+.cloud-svg .c-green > rect { fill: var(--green-50); stroke: var(--green-600); }
+.cloud-svg .c-green .th { fill: var(--green-800); }
+.cloud-svg .c-green .ts { fill: var(--green-600); }
+
+.cloud-svg .c-teal > rect { fill: var(--teal-50); stroke: var(--teal-600); }
+.cloud-svg .c-teal .th { fill: var(--teal-800); }
+.cloud-svg .c-teal .ts { fill: var(--teal-600); }
+
+.cloud-svg .c-amber > rect { fill: var(--amber-50); stroke: var(--amber-600); }
+.cloud-svg .c-amber .th { fill: var(--amber-800); }
+.cloud-svg .c-amber .ts { fill: var(--amber-600); }
+
+.cloud-svg .c-red > rect { fill: var(--red-50); stroke: var(--red-600); }
+.cloud-svg .c-red .th { fill: var(--red-800); }
+.cloud-svg .c-red .ts { fill: var(--red-600); }

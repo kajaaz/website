@@ -1,0 +1,598 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import CloudBox from "../components/CloudBox.astro";
+import CloudArrow from "../components/CloudArrow.astro";
+import "../styles/cloud-svg.css";
+
+const link = "text-accent-blue underline underline-offset-2 transition-colors hover:text-accent-emerald";
+const ic = "whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text";
+const segs = (s: string) => s.split("`").map((t, i) => ({ t, code: i % 2 === 1 }));
+
+const C = {
+  blue: "#185fa5",
+  purple: "#534ab7",
+  teal: "#0f6e56",
+  green: "#3b6d11",
+  amber: "#854f0b",
+  coral: "#993c1d",
+  red: "#dc2626",
+  slate: "#475569",
+};
+
+// ---------- Password Storage comparison ----------
+const pwdRows: [string, string, string, string][] = [
+  [
+    "Salt",
+    "Per-user random ≥128-bit value, stored in plaintext alongside the hash",
+    "Precomputed rainbow tables and detecting identical passwords across users",
+    "Does NOT slow offline cracking of a single dumped hash",
+  ],
+  [
+    "Pepper",
+    "App-wide secret key (HMAC-SHA256 or AEAD) stored in HSM/KMS, never in the DB",
+    "Offline cracking after a DB-only leak (SQLi dump, stolen backup)",
+    "Compromised if attacker gets both DB and app/KMS secret; rotation requires key versioning",
+  ],
+  [
+    "Argon2id (preferred)",
+    "Memory-hard KDF (OWASP min: `m=19 MiB`, `t=2`, `p=1`)",
+    "GPU/ASIC brute force by requiring RAM bandwidth + side-channel resistance (hybrid Argon2i/d)",
+    "Tune memory/iterations per hardware budget; verify with constant-time compare",
+  ],
+  [
+    "bcrypt / PBKDF2",
+    "Legacy KDFs (`bcrypt` cost ≥10; `PBKDF2-HMAC-SHA256` ≥600k iters)",
+    "CPU brute force (bcrypt) or FIPS compliance (PBKDF2)",
+    "`bcrypt` silently truncates at 72 bytes and stops at NUL; `PBKDF2` is weak against GPUs",
+  ],
+];
+
+// ---------- MFA comparison ----------
+const mfaRows: [string, string, string, string][] = [
+  [
+    "FIDO2 / WebAuthn (Passkeys)",
+    "Hardware/platform public-key signature bound to TLS origin (`rpId`)",
+    "Phishing-resistant",
+    "Browser enforces origin match; AitM reverse-proxy phishing fails cryptographically",
+  ],
+  [
+    "TOTP / HOTP (Authenticator)",
+    "Shared secret + time step (30s) or counter → 6-digit HMAC-SHA1",
+    "Phishable (AitM)",
+    "Real-time phishing proxy relays the code; DB leak exposes shared seeds unless encrypted",
+  ],
+  [
+    "Push notification",
+    "Out-of-band approve tap on enrolled mobile device",
+    "MFA fatigue",
+    "Requires number matching + geo/app context to resist prompt bombing",
+  ],
+  [
+    "SMS / Voice OTP",
+    "Code sent over PSTN/SS7 cellular network",
+    "Weakest",
+    "Vulnerable to SIM swap, SS7 interception, and social engineering of carriers",
+  ],
+];
+
+// ---------- Session vs JWT ----------
+const sessionRows: [string, string, string][] = [
+  [
+    "State & Revocation",
+    "Opaque ≥128-bit CSPRNG ID; server store (Redis/DB) → instant logout & revocation",
+    "Stateless signed token (JWS) → cannot revoke before `exp` without a denylist (which re-adds state)",
+  ],
+  [
+    "Confidentiality",
+    "ID reveals nothing; payload stays server-side",
+    "JWS is Base64url-encoded plaintext (anyone can decode); encrypt with JWE if claims are sensitive",
+  ],
+  [
+    "Key Pitfalls",
+    "Session fixation (must regenerate ID on login/privilege change); missing idle + absolute timeouts",
+    "`alg: none`, RS256→HS256 key confusion, `kid` path/SQL injection, skipping `aud`/`iss`/`exp`/`nbf` checks",
+  ],
+  [
+    "Browser Storage",
+    "Cookie with `Secure; HttpOnly; SameSite=Lax` (or `Strict`) + `__Host-` prefix",
+    "`localStorage` is readable by any XSS; prefer BFF pattern (HttpOnly cookie) + short-lived access tokens + refresh rotation with reuse detection",
+  ],
+];
+
+// ---------- Access Control & IAM ----------
+const authzRows: [string, string, string][] = [
+  [
+    "RBAC",
+    "Permissions bound to roles (`admin`, `auditor`), users assigned to roles",
+    "Simple to audit, but suffers role explosion for fine-grained/tenant-scoped rules",
+  ],
+  [
+    "ABAC / ReBAC",
+    "Decisions from attributes (owner, env, risk) or object relationship graphs (Zanzibar)",
+    "Solves object-level checks (IDOR) without role explosion; harder to audit statically",
+  ],
+  [
+    "Least Privilege",
+    "Grant exact actions on exact resource ARNs/IDs for minimal duration (JIT)",
+    "AWS evaluation order: Explicit Deny > SCP/Boundary > Identity/Resource Allow > Implicit Deny",
+  ],
+  [
+    "Zero Trust",
+    "Never trust network location (LAN/VPN ≠ trusted); verify identity + device + context per request",
+    "Enforce at PEP/PDP with mTLS, micro-segmentation, and short-lived credentials",
+  ],
+  [
+    "Cloud IAM & Secrets",
+    "Zero long-lived keys: use OIDC federation / Pod Identity / STS; dynamic secrets from KMS/Vault",
+    "Never bake secrets into Git, images, or env dumps; support zero-downtime dual-key rotation",
+  ],
+];
+
+// ---------- Attack Matrix ----------
+const attacks: [string, string, string, string][] = [
+  [
+    "SQL Injection",
+    "Data crosses into SQL grammar",
+    "Second-order SQLi (stored payload runs later); `ORDER BY`/table identifiers cannot be bound; blind boolean/time extraction",
+    "Parameterized queries (prepared statements) everywhere + strict static allowlist for dynamic identifiers",
+  ],
+  [
+    "XSS",
+    "Untrusted data parsed as DOM/JS",
+    "Reflected, Stored, DOM-based (`innerHTML`, `eval`), and mXSS (browser parser mutates sanitized HTML into executable JS)",
+    "Context-aware output encoding + Trusted Types + strict nonce-based CSP + `HttpOnly` cookies (limits theft, not actions)",
+  ],
+  [
+    "CSRF",
+    "Cross-site request rides ambient cookies",
+    "`SameSite=Lax` still sends cookies on top-level GETs (never mutate on GET) and does not block same-site subdomains; `text/plain` skips CORS preflight",
+    "Per-session synchronizer token (or signed double-submit) + `SameSite` + `Origin`/`Sec-Fetch-Site` validation",
+  ],
+  [
+    "CORS Misconfig",
+    "Server relaxes Same-Origin Policy read block",
+    "`ACAO: *` cannot pair with `ACAC: true`, so buggy servers reflect `Origin`, trust `null` (sandboxed iframe), or fail regex (`evil-bank.com`)",
+    "Exact static allowlist of trusted origins; never reflect `Origin` or allow `null` with `Access-Control-Allow-Credentials: true`",
+  ],
+  [
+    "SSRF",
+    "Server coerced to make internal requests",
+    "Cloud metadata `169.254.169.254`, DNS rebinding (TOCTOU between check and connect), HTTP 302 to `127.0.0.1`, IPv6-mapped `::ffff:127.0.0.1`",
+    "IMDSv2 (`PUT` + hop-limit=1), network-layer egress allowlist, resolve-and-pin IP before connect, disable redirects",
+  ],
+  [
+    "IDOR (BOLA)",
+    "Missing object-level authorization",
+    "Swapping `/api/orders/1042` → `/api/orders/1043`; UUIDs slow guessing but are NOT authorization",
+    "Bind every data query to the authenticated principal (`WHERE id = $1 AND owner_id = $subject`)",
+  ],
+  [
+    "Prompt Injection",
+    "Untrusted data shares LLM instruction stream",
+    "Direct (user override) and Indirect (poisoned web page, PDF, or email ingested by RAG/agent triggers unintended tool calls or exfiltration)",
+    "No 100% prompt-only fix: enforce least-privilege tools, isolate data vs control planes, require human approval for state-changing actions",
+  ],
+];
+
+// ---------- Zero Trust / IAM lanes ----------
+const ztLanes = [
+  {
+    name: "Zero Trust",
+    sub: "per-request verify",
+    y: 16,
+    color: C.teal,
+    boxes: [
+      { cls: "c-blue", title: "Principal + Device", lines: ["user/workload ID", "device posture"] },
+      { cls: "c-teal", title: "PEP (Proxy / API)", lines: ["terminates mTLS", "pauses request"] },
+      { cls: "c-teal", title: "PDP (Policy Engine)", lines: ["RBAC / ABAC rules", "context & risk"] },
+      { cls: "c-green", title: "Decision", lines: ["Explicit Deny > Allow", "least-priv scope"] },
+    ],
+  },
+  {
+    name: "Cloud IAM",
+    sub: "no static keys",
+    y: 112,
+    color: C.purple,
+    boxes: [
+      { cls: "c-blue", title: "OIDC / Pod Identity", lines: ["signed workload JWT", "no stored access key"] },
+      { cls: "c-purple", title: "STS AssumeRole", lines: ["validates trust policy", "checks boundaries"] },
+      { cls: "c-amber", title: "Short-lived Creds", lines: ["15m–1h TTL", "auto-rotated"] },
+      { cls: "c-green", title: "Scoped Cloud API", lines: ["exact ARN + action", "CloudTrail audited"] },
+    ],
+  },
+  {
+    name: "Secrets",
+    sub: "dynamic & rotated",
+    y: 208,
+    color: C.amber,
+    boxes: [
+      { cls: "c-amber", title: "KMS / HSM Root", lines: ["envelope key (KEK)", "hardware-backed"] },
+      { cls: "c-amber", title: "Secrets Manager", lines: ["encrypted at rest", "audit + lease TTL"] },
+      { cls: "c-teal", title: "Policy-Gated Lease", lines: ["dual-key rotation", "zero downtime"] },
+      { cls: "c-green", title: "App Memory Only", lines: ["injected at runtime", "never in Git / logs"] },
+    ],
+  },
+];
+const laneX = (i: number) => 150 + i * 216;
+---
+
+<BaseLayout
+  title="Identity, Access & Web Security"
+  description="Technical cheat sheet on authentication, password storage, MFA, sessions, OAuth 2.0, OIDC, JWT, SSO, RBAC, Zero Trust, Cloud IAM, secrets management, and web/LLM attack primitives."
+  toc
+>
+  <p class="mono-eyebrow mb-1"><span class="text-accent-blue">$</span> whoami && id && curl -I https://api.internal</p>
+  <h1 class="glitch is-intro mb-6 text-3xl font-bold tracking-tight text-brand-text" data-text="Identity, Access & Web Security">
+    Identity, Access &amp; Web Security
+  </h1>
+
+  <!-- ====== 0. MASTER OVERVIEW ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// end-to-end trust boundaries &amp; attack surface</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="System overview">System overview</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 468" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="ov-title ov-desc">
+        <title id="ov-title">Identity, access control, and web/LLM attack boundaries</title>
+        <desc id="ov-desc">Four stages across the top: Client/Browser, Identity Provider and Secrets, Zero Trust Policy Enforcement, and Application/DB/LLM. Numbered arrows show authentication, token presentation, authorized execution, and secret delivery. Below, a dashed attack-surface box maps XSS, CSRF, CORS, JWT/Session flaws, IDOR, SQLi, SSRF, and Prompt Injection directly onto the boundary each attack targets.</desc>
+        <defs>
+          <marker id="ov" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <text class="divider-label" x="122" y="22" text-anchor="middle">1. CLIENT</text>
+        <text class="divider-label" x="372" y="22" text-anchor="middle">2. IDENTITY &amp; SECRETS</text>
+        <text class="divider-label" x="622" y="22" text-anchor="middle">3. ZERO TRUST PEP/PDP</text>
+        <text class="divider-label" x="872" y="22" text-anchor="middle">4. APP, DATA &amp; LLM</text>
+
+        <CloudBox x={16}  y={38} w={212} h={96} cls="c-blue"   title="Browser / Client"    lines={["Cookie vs Bearer JWT", "Same-Origin Policy", "CORS enforcement"]} />
+        <CloudBox x={266} y={38} w={212} h={96} cls="c-purple" title="IdP & Secrets"   lines={["AuthN · KDF+Salt+Pepper", "MFA (FIDO2) · SSO", "OAuth2 / OIDC · KMS"]} />
+        <CloudBox x={516} y={38} w={212} h={96} cls="c-teal"   title="Policy / Gateway"    lines={["Verify every request", "RBAC / ABAC · Least Priv", "Cloud IAM STS tokens"]} />
+        <CloudBox x={766} y={38} w={218} h={96} cls="c-green"  title="App, DB & LLM"   lines={["Server Session Store", "SQL DB · Internal VPC", "LLM + Tool Calling"]} />
+
+        <!-- Normal flow arrows -->
+        <CloudArrow d="M229 74 L264 74" color={C.purple} marker="ov" n="1" badge={[246, 56]} label={[246, 94, "AuthN", "middle"]} />
+        <CloudArrow d="M122 135 L122 182 L622 182 L622 136" color={C.blue} marker="ov" n="2" badge={[372, 182]} label={[372, 168, "Request + Cookie / Bearer JWT", "middle"]} />
+        <CloudArrow d="M729 86 L764 86" color={C.teal} marker="ov" n="3" badge={[746, 68]} label={[746, 106, "AuthZ", "middle"]} />
+        <CloudArrow d="M479 62 L514 62" color={C.amber} marker="ov" dashed n="4" badge={[496, 46]} label={[496, 78, "JWKS", "middle"]} />
+        <CloudArrow d="M372 135 L372 156 L872 156 L872 136" color={C.amber} marker="ov" dashed label={[695, 147, "STS + rotated secrets", "middle"]} />
+
+        <!-- Attack surface frame -->
+        <rect x="16" y="256" width="968" height="170" rx="12" class="os-world" />
+
+        <!-- Attack boxes -->
+        <CloudBox x={28}  y={274} w={106} h={74} cls="c-red"   title="XSS"         lines={["JS runs", "same-origin"]} />
+        <CloudBox x={144} y={274} w={106} h={74} cls="c-coral" title="CSRF"        lines={["rides ambient", "cookie"]} />
+        <CloudBox x={260} y={274} w={110} h={74} cls="c-coral" title="CORS"        lines={["weak ACAO", "leaks body"]} />
+        <CloudBox x={384} y={274} w={132} h={74} cls="c-red"   title="JWT / Session" lines={["alg confusion", "fixation"]} />
+        <CloudBox x={530} y={274} w={116} h={74} cls="c-red"   title="IDOR"        lines={["missing", "object AuthZ"]} />
+        <CloudBox x={660} y={274} w={96}  h={74} cls="c-red"   title="SQLi"        lines={["data breaks", "SQL grammar"]} />
+        <CloudBox x={766} y={274} w={96}  h={74} cls="c-coral" title="SSRF"        lines={["hits IMDS", "/ internal"]} />
+        <CloudBox x={872} y={274} w={100} h={74} cls="c-red"   title="Prompt Inj." lines={["data hijacks", "LLM tools"]} />
+
+        <!-- Upward target arrows -->
+        <CloudArrow d="M81 273 L81 136"   color={C.red}   marker="ov" dashed />
+        <CloudArrow d="M197 273 L197 184" color={C.coral} marker="ov" dashed />
+        <CloudArrow d="M315 273 L315 214 L165 214 L165 136" color={C.coral} marker="ov" dashed />
+        <CloudArrow d="M450 273 L450 184" color={C.red}   marker="ov" dashed />
+        <CloudArrow d="M588 273 L588 136" color={C.red}   marker="ov" dashed />
+        <CloudArrow d="M708 273 L708 214 L810 214 L810 136" color={C.red}   marker="ov" dashed />
+        <CloudArrow d="M814 273 L814 230 L872 230 L872 136" color={C.coral} marker="ov" dashed />
+        <CloudArrow d="M922 273 L922 136" color={C.red}   marker="ov" dashed />
+
+        <!-- Legend -->
+        <text class="frame-title" x="30" y="376" style="fill:#991b1b">ATTACK BOUNDARIES — EACH EXPLOITS A SPECIFIC TRUST ASSUMPTION ABOVE</text>
+        <text class="ts" x="30" y="400" fill="#475569" style="font-size:11px">
+          Solid arrows = intended trust flow (1 AuthN → 2 Token/Cookie → 3 AuthZ → 4 Keys/Secrets). Dashed = attack vector.
+        </text>
+
+        <!-- Semantic color key (applies to every diagram on this page) -->
+        {[
+          [16,  "c-blue",   "Client / Untrusted"],
+          [156, "c-purple", "Identity / Crypto"],
+          [292, "c-teal",   "Policy / AuthZ"],
+          [412, "c-amber",  "Secrets / Keys"],
+          [536, "c-green",  "Protected Resource"],
+          [682, "c-red",    "Direct Break"],
+          [792, "c-coral",  "Cross-Boundary Abuse"],
+        ].map(([x, cls, label]) => (
+          <g class={cls as string}>
+            <rect x={x as number} y="440" width="12" height="12" rx="3" stroke-width="1.2" />
+            <text class="ts" x={(x as number) + 18} y="446" dominant-baseline="central" fill="#334155" style="font-size:11px">{label}</text>
+          </g>
+        ))}
+      </svg>
+    </figure>
+  </section>
+
+  <!-- ====== 1. AUTHN, PASSWORD STORAGE & MFA ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// who are you, and how do you prove it?</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Authentication, Passwords & MFA">Authentication, Passwords &amp; MFA</h2>
+
+    <div class="mb-6 grid gap-3 sm:grid-cols-2">
+      <div class="rounded-xl border border-brand-border bg-white p-4">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-accent-blue">Authentication (AuthN)</p>
+        <p class="mt-1 text-sm text-brand-body">Verifies <em>who</em> the principal is (password, FIDO2, mTLS, OIDC <code class={ic}>id_token</code>). Failure returns HTTP <code class={ic}>401 Unauthorized</code>.</p>
+      </div>
+      <div class="rounded-xl border border-brand-border bg-white p-4">
+        <p class="font-mono text-xs font-semibold uppercase tracking-wider text-accent-emerald">Authorization (AuthZ)</p>
+        <p class="mt-1 text-sm text-brand-body">Verifies <em>what</em> an authenticated principal may do on a specific resource (RBAC/ABAC, OAuth2 <code class={ic}>access_token</code>). Failure returns HTTP <code class={ic}>403 Forbidden</code>.</p>
+      </div>
+    </div>
+
+    <!-- Password hashing workflow -->
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 185" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="pw-title pw-desc">
+        <title id="pw-title">Password storage pipeline: salt, memory-hard KDF, and pepper</title>
+        <desc id="pw-desc">Five stages: plaintext password normalized as UTF-8, combined with a per-user 128-bit random salt stored in the DB, stretched with Argon2id, keyed with a secret pepper from KMS/HSM via HMAC or AEAD, and stored for constant-time verification.</desc>
+        <defs>
+          <marker id="pw" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+        <CloudBox x={16}  y={24} w={172} h={86} cls="c-blue"   title="1. Plaintext"    lines={["UTF-8 bytes", "check min len ≥8–15", "no silent truncation"]} />
+        <CloudBox x={214} y={24} w={172} h={86} cls="c-blue"   title="2. + Salt"       lines={["per-user CSPRNG", "≥128-bit random", "stored in DB"]} />
+        <CloudBox x={412} y={24} w={176} h={86} cls="c-purple" title="3. Argon2id"     lines={["m=19MiB, t=2, p=1", "RAM + CPU hard", "blocks GPU/ASIC"]} />
+        <CloudBox x={614} y={24} w={172} h={86} cls="c-amber"  title="4. + Pepper"     lines={["HMAC / AES-GCM", "key in HSM/KMS", "never in DB"]} />
+        <CloudBox x={812} y={24} w={172} h={86} cls="c-green"  title="5. Stored Hash"  lines={["PHC string + keyId", "constant-time eq", "rehash on login"]} />
+
+        <CloudArrow d="M189 67 L212 67" color={C.blue}   marker="pw" />
+        <CloudArrow d="M387 67 L410 67" color={C.blue}   marker="pw" />
+        <CloudArrow d="M589 67 L612 67" color={C.purple} marker="pw" />
+        <CloudArrow d="M787 67 L810 67" color={C.amber}  marker="pw" />
+
+        <text class="ts" x="300" y="142" text-anchor="middle" fill="#185fa5" style="font-size:11px">defeats rainbow tables</text>
+        <text class="ts" x="500" y="142" text-anchor="middle" fill="#534ab7" style="font-size:11px">slows offline brute force</text>
+        <text class="ts" x="700" y="142" text-anchor="middle" fill="#854f0b" style="font-size:11px">defeats DB-only SQLi dump</text>
+        <text class="ts" x="898" y="142" text-anchor="middle" fill="#3b6d11" style="font-size:11px">stops timing side-channel</text>
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://www.cloudflare.com/learning/access-management/authn-vs-authz/" target="_blank" rel="noopener noreferrer" class={link}>Cloudflare AuthN vs AuthZ</a>,{" "}
+        <a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html" target="_blank" rel="noopener noreferrer" class={link}>OWASP Password Storage</a>,{" "}
+        <a href="https://www.cloudflare.com/learning/access-management/what-is-multi-factor-authentication/" target="_blank" rel="noopener noreferrer" class={link}>Cloudflare MFA</a>.
+      </figcaption>
+    </figure>
+
+    <div class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[740px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-40 px-3 py-2.5 font-semibold">Primitive</th>
+            <th class="px-3 py-2.5 font-semibold">Mechanic</th>
+            <th class="px-3 py-2.5 font-semibold">Stops</th>
+            <th class="px-3 py-2.5 font-semibold">Gotcha / Limit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pwdRows.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(a).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{segs(c).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[720px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-48 px-3 py-2.5 font-semibold">MFA Factor</th>
+            <th class="px-3 py-2.5 font-semibold">Mechanism</th>
+            <th class="w-36 px-3 py-2.5 font-semibold">Phishing</th>
+            <th class="px-3 py-2.5 font-semibold">Hard Reality</th>
+          </tr>
+        </thead>
+        <tbody>
+          {mfaRows.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(a).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class:list={["px-3 py-2 align-top font-mono text-xs font-semibold", i === 0 ? "text-emerald-700" : i === 3 ? "text-red-700" : "text-amber-700"]}>{b}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{c}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 2. SESSIONS, OAUTH 2.0, OIDC, JWT & SSO ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// tokens, delegation &amp; single sign-on</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Sessions, OAuth 2.0, OIDC, JWT & SSO">Sessions, OAuth 2.0, OIDC, JWT &amp; SSO</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 335" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="oa-title oa-desc">
+        <title id="oa-title">OAuth 2.0 Authorization Code + PKCE + OIDC + SSO workflow</title>
+        <desc id="oa-desc">Six steps across four actors (Browser, Client App, IdP/Auth Server, Resource API): 1 Browser sends code_challenge, state, and nonce to /authorize; 2 IdP checks SSO session and MFA and redirects back with an authorization code; 3 Browser delivers code to Client; 4 Client exchanges code plus code_verifier at /token over back-channel; 5 IdP returns id_token JWT, access_token, and refresh_token; 6 Client calls Resource API with Bearer access_token verified against JWKS.</desc>
+        <defs>
+          <marker id="oa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <!-- Actor boxes -->
+        <CloudBox x={16}  y={16} w={206} h={58} cls="c-blue"   title="Browser"      lines={["User-Agent"]} />
+        <CloudBox x={268} y={16} w={206} h={58} cls="c-teal"   title="Client App"   lines={["Relying Party (RP)"]} />
+        <CloudBox x={520} y={16} w={206} h={58} cls="c-purple" title="IdP / AuthZ"  lines={["SSO + OIDC + OAuth2"]} />
+        <CloudBox x={772} y={16} w={212} h={58} cls="c-green"  title="Resource API" lines={["verifies JWT via JWKS"]} />
+
+        <!-- Lifelines -->
+        <line x1="119" y1="74" x2="119" y2="318" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="371" y1="74" x2="371" y2="318" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="623" y1="74" x2="623" y2="318" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <line x1="878" y1="74" x2="878" y2="318" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="4 4"/>
+
+        <!-- Flow steps -->
+        <CloudArrow d="M121 110 L621 110" color={C.blue}   marker="oa" n="1" badge={[148, 110]} label={[372, 98,  "GET /authorize?code_challenge=S256(verifier)&state&nonce", "middle"]} />
+        <CloudArrow d="M621 150 L121 150" color={C.purple} marker="oa" n="2" badge={[594, 150]} label={[372, 138, "SSO cookie / MFA OK → 302 redirect ?code=XYZ&state", "middle"]} />
+        <CloudArrow d="M121 190 L369 190" color={C.blue}   marker="oa" n="3" badge={[148, 190]} label={[248, 178, "deliver code + verify state (anti-CSRF)", "middle"]} />
+        <CloudArrow d="M373 230 L621 230" color={C.teal}   marker="oa" n="4" badge={[398, 230]} label={[498, 218, "POST /token (code + code_verifier + secret)", "middle"]} />
+        <CloudArrow d="M621 268 L373 268" color={C.purple} marker="oa" n="5" badge={[594, 268]} label={[498, 256, "id_token (AuthN) + access_token + refresh", "middle"]} />
+        <CloudArrow d="M373 306 L876 306" color={C.green}  marker="oa" n="6" badge={[398, 306]} label={[630, 294, "Authorization: Bearer <access_token> (check sig, aud, iss, exp)", "middle"]} />
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        <strong>PKCE</strong> binds step 1 to step 4 so a stolen <code class={ic}>code</code> is useless without <code class={ic}>code_verifier</code>. <strong>OAuth 2.0</strong> delegates API access (<code class={ic}>access_token</code>); <strong>OIDC</strong> adds AuthN on top (<code class={ic}>id_token</code> JWT + <code class={ic}>nonce</code>); <strong>SSO</strong> is the shared IdP session in step 2. Implicit grant is deprecated. Sources:{" "}
+        <a href="https://auth0.com/intro-to-iam/what-is-oauth-2" target="_blank" rel="noopener noreferrer" class={link}>OAuth 2.0</a>,{" "}
+        <a href="https://auth0.com/docs/authenticate/protocols/openid-connect-protocol" target="_blank" rel="noopener noreferrer" class={link}>OIDC</a>,{" "}
+        <a href="https://www.jwt.io/introduction#what-is-json-web-token" target="_blank" rel="noopener noreferrer" class={link}>JWT</a>,{" "}
+        <a href="https://www.cloudflare.com/learning/access-management/what-is-sso/" target="_blank" rel="noopener noreferrer" class={link}>SSO</a>,{" "}
+        <a href="https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html" target="_blank" rel="noopener noreferrer" class={link}>OWASP Session Management</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[740px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-40 px-3 py-2.5 font-semibold">Axis</th>
+            <th class="px-3 py-2.5 font-semibold">Server-side Session (Cookie)</th>
+            <th class="px-3 py-2.5 font-semibold">JWT (Stateless Token)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {sessionRows.map(([k, a, b], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(a).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 3. ZERO TRUST, RBAC, CLOUD IAM & SECRETS ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// least privilege &amp; zero standing secrets</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Access Control, Zero Trust, Cloud IAM & Secrets">Access Control, Zero Trust, Cloud IAM &amp; Secrets</h2>
+
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 302" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="zt-title zt-desc">
+        <title id="zt-title">Zero Trust, Cloud IAM STS, and Secrets Management flows</title>
+        <desc id="zt-desc">Three lanes: Zero Trust evaluates principal and device posture at PEP and PDP with Explicit Deny over Allow; Cloud IAM exchanges workload OIDC identity via STS AssumeRole for short-lived scoped credentials; Secrets Management derives dynamic rotated secrets from a KMS/HSM root and injects them into app memory only.</desc>
+        <defs>
+          <marker id="zt" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+        {ztLanes.map((lane) => (
+          <g>
+            <text class="th" x="14" y={lane.y + 30} dominant-baseline="central" fill="#1e293b">{lane.name}</text>
+            <text class="ts" x="14" y={lane.y + 48} dominant-baseline="central" fill="#64748b">{lane.sub}</text>
+            {lane.boxes.map((b, i) => <CloudBox {...b} x={laneX(i)} y={lane.y} w={190} h={76} />)}
+            {lane.boxes.slice(1).map((_, i) => (
+              <CloudArrow d={`M${laneX(i) + 191} ${lane.y + 38} L${laneX(i + 1) - 2} ${lane.y + 38}`} color={lane.color} marker="zt" />
+            ))}
+          </g>
+        ))}
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://www.cloudflare.com/learning/access-management/role-based-access-control-rbac/" target="_blank" rel="noopener noreferrer" class={link}>RBAC</a>,{" "}
+        <a href="https://www.cloudflare.com/learning/access-management/principle-of-least-privilege/" target="_blank" rel="noopener noreferrer" class={link}>Least Privilege</a>,{" "}
+        <a href="https://www.cloudflare.com/learning/security/glossary/what-is-zero-trust/" target="_blank" rel="noopener noreferrer" class={link}>Zero Trust</a>,{" "}
+        <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html" target="_blank" rel="noopener noreferrer" class={link}>AWS IAM Best Practices</a>,{" "}
+        <a href="https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html" target="_blank" rel="noopener noreferrer" class={link}>OWASP Secrets Management</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[720px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-40 px-3 py-2.5 font-semibold">Concept</th>
+            <th class="px-3 py-2.5 font-semibold">Core Rule</th>
+            <th class="px-3 py-2.5 font-semibold">Hard Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {authzRows.map(([k, a, b], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-medium text-brand-text">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-muted">{b}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ====== 4. WEB & LLM ATTACK PRIMITIVES ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// where boundaries break</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Web & LLM Attack Primitives">Web &amp; LLM Attack Primitives</h2>
+
+    <!-- Browser boundary diagram: XSS vs CSRF vs CORS -->
+    <figure class="mb-6 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1000 262" class="cloud-svg mx-auto block h-auto w-full max-w-[980px] min-w-[860px]" role="img" aria-labelledby="br-title br-desc">
+        <title id="br-title">Browser security boundary: CSRF vs CORS vs XSS</title>
+        <desc id="br-desc">Left: evil.com tab. Middle: Browser Same-Origin Policy wall. Right: bank.com origin and server. CSRF sends a cross-site request with ambient cookies but cannot read the response. Misconfigured CORS lets evil.com read the response. XSS runs JavaScript inside bank.com itself, bypassing SOP, CORS, and CSRF tokens.</desc>
+        <defs>
+          <marker id="br" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M1.5 1L8.5 5L1.5 9" fill="none" stroke="context-stroke" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </marker>
+        </defs>
+
+        <CloudBox x={16}  y={38} w={196} h={184} cls="c-coral" title="evil.com" lines={["attacker page", "runs attacker JS", "", "SOP blocks reading", "bank.com responses"]} center />
+
+        <!-- SOP wall -->
+        <rect x="278" y="20" width="414" height="224" rx="12" class="os-world" />
+        <text class="frame-title" x="485" y="38" text-anchor="middle">BROWSER SAME-ORIGIN POLICY (scheme + host + port)</text>
+
+        <CloudBox x={756} y={38} w={228} h={184} cls="c-green" title="bank.com" lines={["victim origin + server", "holds Cookie / DOM", "", "XSS runs HERE", "(bypasses SOP + CSRF)"]} center />
+
+        <!-- CSRF -->
+        <CloudArrow d="M214 88 L754 88" color={C.coral} marker="br" label={[485, 75, "CSRF: cross-site POST + ambient Cookie (write-only, blind)", "middle"]} />
+
+        <!-- CORS -->
+        <CloudArrow d="M754 146 L214 146" color={C.coral} marker="br" dashed label={[485, 133, "CORS bug: ACAO: evil.com + ACAC: true → leaks response", "middle"]} />
+
+        <!-- XSS -->
+        <CloudArrow d="M214 202 L754 202" color={C.red} marker="br" label={[485, 189, "XSS: injects <script> into bank.com → full same-origin takeover", "middle"]} />
+      </svg>
+      <figcaption class="mt-3 text-xs text-brand-muted">
+        Sources:{" "}
+        <a href="https://portswigger.net/web-security/sql-injection" target="_blank" rel="noopener noreferrer" class={link}>SQLi</a>,{" "}
+        <a href="https://portswigger.net/web-security/cross-site-scripting" target="_blank" rel="noopener noreferrer" class={link}>XSS</a>,{" "}
+        <a href="https://portswigger.net/web-security/csrf" target="_blank" rel="noopener noreferrer" class={link}>CSRF</a>,{" "}
+        <a href="https://portswigger.net/web-security/cors" target="_blank" rel="noopener noreferrer" class={link}>CORS</a>,{" "}
+        <a href="https://portswigger.net/web-security/ssrf" target="_blank" rel="noopener noreferrer" class={link}>SSRF</a>,{" "}
+        <a href="https://portswigger.net/web-security/access-control/idor" target="_blank" rel="noopener noreferrer" class={link}>IDOR</a>,{" "}
+        <a href="https://genai.owasp.org/llmrisk/llm01-prompt-injection/" target="_blank" rel="noopener noreferrer" class={link}>OWASP LLM01 Prompt Injection</a>.
+      </figcaption>
+    </figure>
+
+    <div class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full min-w-[820px] text-[13px]">
+        <thead>
+          <tr class="border-b border-gray-200 bg-gray-50/80 text-left text-brand-text">
+            <th class="w-32 px-3 py-2.5 font-semibold">Attack</th>
+            <th class="w-44 px-3 py-2.5 font-semibold">Broken Boundary</th>
+            <th class="px-3 py-2.5 font-semibold">Hard Edge Cases</th>
+            <th class="px-3 py-2.5 font-semibold">Real Fix</th>
+          </tr>
+        </thead>
+        <tbody>
+          {attacks.map(([k, a, b, c], i) => (
+            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+              <td class="px-3 py-2 align-top font-semibold text-red-700">{k}</td>
+              <td class="px-3 py-2 align-top text-brand-text">{a}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(b).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+              <td class="px-3 py-2 align-top text-brand-body">{segs(c).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</BaseLayout>
