@@ -1,0 +1,1112 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import RustVsLeanQuiz from "../components/RustVsLeanQuiz.svelte";
+import { highlightCode } from "../lib/highlight";
+
+const ic = "whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text";
+const link = "text-accent-blue underline underline-offset-2 transition-colors hover:text-accent-emerald";
+const codeBox = "overflow-x-auto rounded-lg text-[11px] [&>pre]:!rounded-lg [&>pre]:!p-3";
+const defBox = "mb-8 rounded-xl bg-accent-green/15 p-5 sm:p-6";
+const segs = (s: string) => s.split("`").map((t, i) => ({ t, code: i % 2 === 1 }));
+
+// ---------- Shared paradigm color legend ----------
+// Matches the site's PL Timeline palette:
+// - pure:   emerald (#059669): Pure functional (shared color on Rust & Lean)
+// - impure: lime    (#65A30D): Impure functional (shared color on Rust & Lean)
+// - sys:    amber   (#D97706): Systems / affine memory (Rust-specific)
+// - dep:    violet  (#7C3AED): Dependent types & proofs (Lean-specific)
+type Band = "pure" | "impure" | "sys" | "dep";
+
+const bandMeta: Record<
+  Band,
+  {
+    label: string;
+    short: string;
+    pill: string;
+    cellBg: string;
+    border: string;
+    hex: string;
+    fill: string;
+    stroke: string;
+    textHex: string;
+  }
+> = {
+  pure: {
+    label: "Pure functional",
+    short: "Pure FP",
+    pill: "bg-emerald-100 text-emerald-800 border-emerald-300",
+    cellBg: "bg-emerald-50/70",
+    border: "border-l-emerald-500",
+    hex: "#059669",
+    fill: "#ECFDF5",
+    stroke: "#10B981",
+    textHex: "#065F46",
+  },
+  impure: {
+    label: "Impure functional",
+    short: "Impure FP",
+    pill: "bg-lime-100 text-lime-800 border-lime-300",
+    cellBg: "bg-lime-50/70",
+    border: "border-l-lime-600",
+    hex: "#65A30D",
+    fill: "#F7FEE7",
+    stroke: "#84CC16",
+    textHex: "#3F6212",
+  },
+  sys: {
+    label: "Systems / affine (Rust)",
+    short: "Rust Systems",
+    pill: "bg-amber-100 text-amber-800 border-amber-300",
+    cellBg: "bg-amber-50/60",
+    border: "border-l-amber-500",
+    hex: "#D97706",
+    fill: "#FFFBEB",
+    stroke: "#F59E0B",
+    textHex: "#92400E",
+  },
+  dep: {
+    label: "Dependent / proofs (Lean)",
+    short: "Lean Dependent",
+    pill: "bg-violet-100 text-violet-800 border-violet-300",
+    cellBg: "bg-violet-50/60",
+    border: "border-l-violet-500",
+    hex: "#7C3AED",
+    fill: "#F5F3FF",
+    stroke: "#8B5CF6",
+    textHex: "#5B21B6",
+  },
+};
+
+// ---------- Big Type & Structure Comparison Table ----------
+interface TypeRow {
+  concept: string;
+  rust: string;
+  rustBand: Band;
+  lean: string;
+  leanBand: Band;
+  note: string;
+}
+
+interface TypeGroup {
+  group: string;
+  rows: TypeRow[];
+}
+
+const typeGroups: TypeGroup[] = [
+  {
+    group: "Primitives & Numbers",
+    rows: [
+      {
+        concept: "Unit & Bottom (Never)",
+        rust: "`()`, `!` (never type)",
+        rustBand: "pure",
+        lean: "`Unit` (`PUnit`), `Empty` / `False`",
+        leanBand: "pure",
+        note: "Both model 1-value and 0-value types; Lean distinguishes computational `Empty` from logical `False : Prop`.",
+      },
+      {
+        concept: "Integers & Naturals",
+        rust: "`u8`..`u128`, `i8`..`i128`, `usize`, `f32`/`f64`",
+        rustBand: "sys",
+        lean: "`Nat`, `Int` (unbounded), `UInt8`..`UInt64`, `Float`, `Fin n`",
+        leanBand: "pure",
+        note: "Rust defaults to fixed-width machine integers (overflow wraps/panics); Lean defaults to unbounded inductive `Nat`/`Int`.",
+      },
+      {
+        concept: "Booleans & Characters",
+        rust: "`bool`, `char`, `&str` / `String`",
+        rustBand: "pure",
+        lean: "`Bool`, `Char`, `String` (UTF-8)",
+        leanBand: "pure",
+        note: "Lean also has decidable propositions (`Decidable p`) bridging `Bool` and logical `Prop`.",
+      },
+    ],
+  },
+  {
+    group: "Algebraic Data Types (ADTs)",
+    rows: [
+      {
+        concept: "Product types (Structs & Tuples)",
+        rust: "`struct S { x: A, y: B }`, `(A, B)`",
+        rustBand: "pure",
+        lean: "`structure S where x : α; y : β`, `α × β`",
+        leanBand: "pure",
+        note: "Same pure product semantics; Rust lays fields inline on the stack with `Copy`/`Move` control.",
+      },
+      {
+        concept: "Sum types (Tagged Unions)",
+        rust: "`enum E { A, B(T) }` + exhaustive `match`",
+        rustBand: "pure",
+        lean: "`inductive E | a | b (x : α)` + dependent `match`",
+        leanBand: "pure",
+        note: "Core pure-FP overlap. Lean's `match` can refine types in branches using equality proofs.",
+      },
+      {
+        concept: "Recursive ADTs (Lists, Trees, ASTs)",
+        rust: "`enum Expr { Lit(i64), Add(Box<Expr>, Box<Expr>) }`",
+        rustBand: "impure",
+        lean: "`inductive Expr | lit (n : Int) | add (a b : Expr)`",
+        leanBand: "pure",
+        note: "Rust requires explicit heap indirection (`Box`/`Rc`/arena) because types must be `Sized`; nested matching is noisier.",
+      },
+      {
+        concept: "Optionality & Errors",
+        rust: "`Option<T>`, `Result<T, E>` + `?` operator",
+        rustBand: "pure",
+        lean: "`Option α`, `Except ε α` + general `do`-notation",
+        leanBand: "pure",
+        note: "Rust hard-codes `?` via the `Try` trait; Lean derives `do`-syntax uniformly from the `Monad` typeclass.",
+      },
+    ],
+  },
+  {
+    group: "Collections & Sequences",
+    rows: [
+      {
+        concept: "Dynamic Arrays & Slices",
+        rust: "`Vec<T>`, `&[T]`, `&mut [T]`",
+        rustBand: "impure",
+        lean: "`Array α`, `Subarray α` (FBIP: mutates in place when `rc == 1`)",
+        leanBand: "pure",
+        note: "Rust mutates `Vec` via `&mut`; Lean keeps a pure API while Perceus RC upgrades unique arrays to in-place updates.",
+      },
+      {
+        concept: "Fixed / Length-Indexed Arrays",
+        rust: "`[T; N]` (`const N: usize`)",
+        rustBand: "sys",
+        lean: "`Vector α n` (`{ a : Array α // a.size = n }`)",
+        leanBand: "dep",
+        note: "Rust `const` generics cannot express arbitrary length arithmetic (`N + M`) stably; Lean proves bounds at compile time.",
+      },
+      {
+        concept: "Persistent Linked Lists & Maps",
+        rust: "`Rc<List<T>>` / `Arc<…>`, `HashMap`, `BTreeMap`",
+        rustBand: "impure",
+        lean: "`List α`, `Std.HashMap`, `Std.TreeMap`",
+        leanBand: "pure",
+        note: "Rust structural sharing requires explicit `Rc`/`Arc` + `.clone()`; idiomatic Rust prefers in-place `&mut` collections.",
+      },
+      {
+        concept: "Lazy Pipelines & Streams",
+        rust: "`impl Iterator<Item = T>` (`.map`, `.filter`, `.fold`)",
+        rustBand: "impure",
+        lean: "`Thunk α`, `Std.Iter`, lazy streams",
+        leanBand: "pure",
+        note: "Rust iterators look pure FP, but `Iterator::next(&mut self)` is stateful, single-pass, and strict by default.",
+      },
+    ],
+  },
+  {
+    group: "Functions, Closures & Effects",
+    rows: [
+      {
+        concept: "Functions & Pure Combinators",
+        rust: "`fn(A) -> B`, `impl Fn(A) -> B` (untracked effects)",
+        rustBand: "impure",
+        lean: "`α → β` (curried, pure & total by default)",
+        leanBand: "pure",
+        note: "Rust's `fn` / `Fn` cannot guarantee purity: any function can mutate atomics, do I/O, panic, or loop forever.",
+      },
+      {
+        concept: "Stateful / Consuming Closures",
+        rust: "`FnMut` (mutates captures), `FnOnce` (consumes captures)",
+        rustBand: "impure",
+        lean: "`StateM σ α` (pure `σ → α × σ`), `ST σ α` (scoped state)",
+        leanBand: "pure",
+        note: "Rust mutates captured variables in place; Lean stays pure by threading state explicitly through a monad.",
+      },
+      {
+        concept: "I/O, Panics & Non-Termination",
+        rust: "Implicit in any `fn`: `std::io`, `panic!`, `loop {}`",
+        rustBand: "impure",
+        lean: "`IO α` (pure monadic description), `ExceptT`, `partial def`",
+        leanBand: "pure",
+        note: "Lean is purely functional: `IO α` passes an erased `RealWorld` token (like Haskell), and `partial def` is still pure (just excluded from proofs). Only `unsafe` / `dbg_trace` / `@[extern]` are impure escape hatches.",
+      },
+      {
+        concept: "Concurrency & Async",
+        rust: "`Future<Output = T>`, `async`/`await`, `Send`/`Sync`, `Mutex<T>`",
+        rustBand: "impure",
+        lean: "`Task α`, `IO.asTask`, `IO.Promise`, `IO.Mutex`",
+        leanBand: "pure",
+        note: "Rust proves data-race freedom statically via `Send`/`Sync` + borrowck; Lean models concurrent tasks purely inside `IO` / `Task`.",
+      },
+    ],
+  },
+  {
+    group: "Polymorphism & Type-Level Abstraction",
+    rows: [
+      {
+        concept: "Parametric Polymorphism & Typeclasses",
+        rust: "`fn f<T: Ord>`, `trait Foo`, `impl Foo for T`",
+        rustBand: "pure",
+        lean: "`{α : Type} [Ord α]`, `class Foo`, `instance : Foo α`",
+        leanBand: "pure",
+        note: "Strong pure-FP overlap. Rust monomorphizes traits for zero-cost codegen; Lean passes typeclass dictionaries.",
+      },
+      {
+        concept: "Higher-Kinded Types (HKTs) & Monads",
+        rust: "*(None: partial GAT emulation only; no general `Monad<F<_>>`)*",
+        rustBand: "sys",
+        lean: "`Functor`, `Applicative`, `Monad` over `Type u → Type v`",
+        leanBand: "pure",
+        note: "Major Rust FP limit: no first-class type constructors (`F<_>`), so generic monadic code cannot be written once.",
+      },
+      {
+        concept: "Macros & Metaprogramming",
+        rust: "`macro_rules!`, procedural macros (token streams)",
+        rustBand: "impure",
+        lean: "`macro`, `elab`, `syntax`, `MetaM` / `TacticM` (monadic)",
+        leanBand: "pure",
+        note: "Lean's elaborator and tactic engine are pure monadic Lean programs (`MetaM`/`TacticM`) with full access to the typechecker.",
+      },
+    ],
+  },
+  {
+    group: "Memory, Ownership & Hardware (Rust-only)",
+    rows: [
+      {
+        concept: "References & Lifetimes",
+        rust: "`&'a T` (shared), `&'a mut T` (exclusive), NLL / Polonius",
+        rustBand: "sys",
+        lean: "*(None: Perceus RC optimizes pure values to in-place updates at runtime)*",
+        leanBand: "pure",
+        note: "Rust proves uniqueness statically at compile time; Lean keeps pure value semantics and checks `rc == 1` dynamically (FBIP).",
+      },
+      {
+        concept: "Smart Pointers & Interior Mutability",
+        rust: "`Box<T>`, `Rc<T>`, `Arc<T>`, `Cell<T>`, `RefCell<T>`, `UnsafeCell<T>`",
+        rustBand: "sys",
+        lean: "Automatic RC; `IO.Ref α` / `ST.Ref σ α` (monadic mutable refs)",
+        leanBand: "pure",
+        note: "Rust exposes allocation and interior mutability directly; Lean confines mutable references inside `IO` or `ST` monads.",
+      },
+      {
+        concept: "Raw Pointers, Layout & Bare Metal",
+        rust: "`*const T`, `*mut T`, `Pin<P>`, `Drop`, `unsafe`, `#[repr(C)]`, `no_std`",
+        rustBand: "sys",
+        lean: "*(None: C FFI via `@[extern]` only; always needs C/RC runtime)*",
+        leanBand: "dep",
+        note: "Rust targets kernels, firmware, and SIMD; Lean targets verified logic and compiled functional programs.",
+      },
+    ],
+  },
+  {
+    group: "Dependent Types, Proofs & Logic (Lean-only)",
+    rows: [
+      {
+        concept: "Dependent Functions (Π) & Pairs (Σ)",
+        rust: "*(None: types cannot depend on runtime values)*",
+        rustBand: "sys",
+        lean: "`(x : α) → β x` (`Π`), `(x : α) × β x` (`Σ` / `Sigma`)",
+        leanBand: "dep",
+        note: "Return types and second fields can depend on the *value* of earlier arguments.",
+      },
+      {
+        concept: "Refinement Types / Subtypes",
+        rust: "Newtypes (`NonZeroUsize`) enforced by module privacy, not proofs",
+        rustBand: "sys",
+        lean: "`{ x : α // P x }` (`Subtype`), `Fin n = { i : Nat // i < n }`",
+        leanBand: "dep",
+        note: "Invariants live in the type itself and are erased before code generation (zero runtime cost).",
+      },
+      {
+        concept: "Propositions, Equality & Tactics",
+        rust: "*(None: `debug_assert!`, tests, or external verifiers like Aeneas/Kani)*",
+        rustBand: "sys",
+        lean: "`Prop`, `a = b` (`Eq`), `theorem`, `by simp / omega / grind`",
+        leanBand: "dep",
+        note: "Proofs are first-class terms checked by Lean's small trusted kernel and completely erased at runtime.",
+      },
+      {
+        concept: "Quotients & Universe Hierarchy",
+        rust: "*(None)*",
+        rustBand: "sys",
+        lean: "`Quot r`, `Quotient s`, `Prop : Type 0 : Type 1 : …`",
+        leanBand: "dep",
+        note: "First-class mathematical quotients (e.g. `Rat`, `Finset`) and universe polymorphism prevent Russell's paradox.",
+      },
+    ],
+  },
+];
+
+// ---------- Opening side-by-side: encoding a non-empty invariant ----------
+const rustHeadCode = `// Runtime check: returns Option or panics on indexing
+fn head<T>(xs: &[T]) -> Option<&T> {
+    xs.first()
+}
+
+// Newtype enforces non-emptiness by module privacy,
+// not by a proof checked by the type system.
+pub struct NonEmpty<T>(T, Vec<T>);
+impl<T> NonEmpty<T> {
+    pub fn head(&self) -> &T { &self.0 }
+}`;
+
+const leanHeadCode = `-- Precondition lives in the type; proof \`h\` is erased at runtime.
+def head {α : Type} (xs : List α) (h : xs ≠ []) : α :=
+  match xs with
+  | x :: _ => x
+  | []     => False.elim (h rfl)
+
+-- Calling it requires a machine-checked proof that xs is non-empty:
+#eval head [10, 20, 30] (by decide)   -- 10 (no Option, no panic)`;
+
+const [rustHeadHtml, leanHeadHtml] = await Promise.all([
+  highlightCode("rust", rustHeadCode),
+  highlightCode("lean4", leanHeadCode),
+]);
+
+// ---------- Rust's limits in functional programming ----------
+interface FpLimit {
+  title: string;
+  band: Band;
+  summary: string;
+  rustCode: string;
+  contrast: string;
+  workaround: string;
+}
+
+const fpLimitsRaw: FpLimit[] = [
+  {
+    title: "1. No Higher-Kinded Types (HKTs) → No General Monad Abstraction",
+    band: "pure",
+    summary:
+      "Rust abstracts over concrete types (`T`), not type constructors (`F<_>`). You cannot write one generic `Functor` or `Monad` trait that works uniformly over `Option`, `Result`, `Vec`, and `Future`.",
+    rustCode: `// Not valid Rust: F cannot take a type parameter directly
+// trait Monad<F<_>> {
+//     fn pure<A>(a: A) -> F<A>;
+//     fn bind<A, B>(fa: F<A>, f: impl FnOnce(A) -> F<B>) -> F<B>;
+// }`,
+    contrast:
+      "Lean 4 has full HKTs (`[Monad m]`) and universe-polymorphic `Functor` / `Applicative` / `Monad` with uniform `do`-notation.",
+    workaround:
+      "Concrete combinators (`Option::and_then`, `Result::and_then`), hard-coded `?` (`Try`) and `async`/`await`, or partial GAT emulation.",
+  },
+  {
+    title: "2. No Guaranteed Tail-Call Optimization (TCO)",
+    band: "impure",
+    summary:
+      "Functional languages replace loops with tail recursion. Rust does *not* guarantee TCO: debug builds stack-overflow, LLVM applies TCO opportunistically in release, and `Drop` glue runs *after* the call, blocking frame reuse.",
+    rustCode: `// Overflows the stack on large n in debug builds (and whenever Drop runs)
+fn sum_acc(n: u64, acc: u64) -> u64 {
+    if n == 0 { acc } else { sum_acc(n - 1, acc + n) }
+}`,
+    contrast:
+      "Lean 4 compiles tail-recursive functions into C `while` loops (`_tailrec`), running in O(1) stack space.",
+    workaround:
+      "Imperative `loop`/`while`, `Iterator::fold` / `try_fold`, trampolines (`enum Step`), or unstable `become` (RFC 3407).",
+  },
+  {
+    title: "3. No Purity Tracking or Effect System",
+    band: "impure",
+    summary:
+      "Rust tracks *aliasing and mutability* (`&T` vs `&mut T`), not *referential transparency*. Any `fn(i32) -> i32` can mutate global atomics, do I/O, panic, or loop forever.",
+    rustCode: `static COUNTER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn add_one(x: i32) -> i32 {
+    COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    println!("side effect!");
+    x + 1
+}`,
+    contrast:
+      "Lean 4 functions `Nat → Nat` are pure and total by default; side effects are explicitly typed (`IO`, `StateM`, `ExceptT`).",
+    workaround:
+      "Discipline, capability-passing (`&mut Context`), and `const fn` for the small compile-time subset.",
+  },
+  {
+    title: "4. No Dependent Types (Only Restricted `const` Generics)",
+    band: "dep",
+    summary:
+      "Rust `const` generics cover fixed compile-time values (`[T; N]`), not value-dependent types or erased proofs. Even `Vec<T, N + M>` needs unstable `generic_const_exprs`.",
+    rustCode: `// Works for fixed N, but cannot prove i < slice.len() or len == a + b:
+fn first<T, const N: usize>(arr: &[T; N]) -> Option<&T> { arr.first() }`,
+    contrast:
+      "Lean 4 has full dependent types (`Vector α (n + m)`, `Fin n`, `{ x // P x }`) with compile-time proof checking and erasure.",
+    workaround:
+      "Runtime checks, newtype wrappers, typestate pattern, or external verifiers (Aeneas, Creusot, Kani).",
+  },
+  {
+    title: "5. Closure Traits (`Fn`/`FnMut`/`FnOnce`), Lifetimes & Currying Friction",
+    band: "impure",
+    summary:
+      "Every Rust closure has a unique unnameable type and falls into `Fn`, `FnMut`, or `FnOnce`. Returning closures that borrow data requires explicit lifetime capture bounds (`+ use<'a>`), and currying is awkward.",
+    rustCode: `fn make_tagger<'a>(prefix: &'a str) -> impl Fn(&str) -> String + use<'a> {
+    move |s| format!("{prefix}:{s}")
+}
+let pipeline: Vec<Box<dyn Fn(i32) -> i32>> = vec![Box::new(|x| x + 1)];`,
+    contrast:
+      "Lean 4 functions are curried by default (`α → β → γ`), uniformly represented under RC, with zero lifetime annotations.",
+    workaround:
+      "Use `impl Fn...`, `move` closures with `Arc` when sharing, and prefer structs/enums over deep closure chains.",
+  },
+  {
+    title: "6. Recursive ADTs Need Explicit Boxing & Noisy Pattern Matching",
+    band: "impure",
+    summary:
+      "Because Rust lays out enums inline (`Sized`), recursive ADTs require `Box`, `Rc`, or arena indices, and deep matching through `Box` is verbose without stable `deref_patterns`.",
+    rustCode: `enum Expr { Lit(i64), Add(Box<Expr>, Box<Expr>) }
+
+fn simplify(e: Expr) -> Expr {
+    match e {
+        Expr::Add(a, b) => match (*a, *b) {
+            (Expr::Lit(0), rhs) => rhs,
+            (lhs, rhs) => Expr::Add(Box::new(lhs), Box::new(rhs)),
+        },
+        other => other,
+    }
+}`,
+    contrast:
+      "Lean 4 `inductive Expr | lit (n : Int) | add (a b : Expr)` matches `| .add (.lit 0) rhs => rhs` directly in one line.",
+    workaround:
+      "Typed arenas (`bumpalo` with `&'a Expr`), index-based `Vec<Node>` arenas, or `Rc<Expr>`.",
+  },
+  {
+    title: "7. Strict Evaluation Only & Costly Persistent Data Structures",
+    band: "impure",
+    summary:
+      "Rust is strictly evaluated (no recursive infinite values; laziness requires stateful `Iterator` structs) and structural sharing requires explicit `Rc`/`Arc` + `.clone()` with no automatic in-place reuse.",
+    rustCode: `#[derive(Clone)]
+enum List<T> { Nil, Cons(T, std::sync::Arc<List<T>>) }
+// Every prepend allocates; Arc pays atomic inc/dec even on one thread.`,
+    contrast:
+      "Lean 4 provides `Thunk α` and compiles pure persistent structures with Perceus RC + FBIP (in-place mutation whenever `rc == 1`).",
+    workaround:
+      "Use `Iterator` adapters for single-pass lazy pipelines and flat `&mut Vec`/`HashMap` buffers instead of persistent trees.",
+  },
+];
+
+const fpLimits = await Promise.all(
+  fpLimitsRaw.map(async (item) => ({
+    ...item,
+    html: await highlightCode("rust", item.rustCode),
+  })),
+);
+---
+
+<BaseLayout
+  title="Rust VS Lean"
+  description="Side-by-side diagram and color-coded comparison table of Rust vs Lean 4 types and structures (pure functional, impure functional, systems, dependent), Rust's limits in functional programming, and real-world verification use cases."
+  toc
+>
+  <p class="mono-eyebrow mb-1"><span class="text-accent-blue">$</span> diff --side-by-side rustc lean4</p>
+  <h1
+    class="glitch is-intro mb-8 text-3xl font-bold tracking-tight text-brand-text"
+    data-text="Rust VS Lean"
+  >
+    Rust VS Lean
+  </h1>
+
+  <!-- ====== 1. CORE SPLIT ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// borrow checker vs. theorem prover: pick your boss fight</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="The core split">
+      The core split
+    </h2>
+
+    <figure class={defBox}>
+      <p class="mb-1 text-sm font-bold text-brand-text">Short answer</p>
+      <blockquote class="text-sm leading-relaxed text-brand-body">
+        <strong class="text-brand-text">Rust</strong> and <strong class="text-brand-text">Lean 4</strong> both descend from the ML family, yet they prove completely different things.
+        Rust uses an <strong class="text-brand-text">affine type system</strong> (borrow checker) to prove <em>memory and thread safety</em> with zero runtime overhead and full hardware control.
+        Lean 4 uses <strong class="text-brand-text">dependent type theory</strong> to prove <em>arbitrary mathematical and functional-correctness theorems</em>, checked by a small trusted kernel, while compiling pure functional code to C via reference counting (Perceus / FBIP).
+      </blockquote>
+    </figure>
+
+    <!-- Shared Color Legend -->
+    <div class="mb-6 flex flex-wrap items-center gap-2 rounded-xl border border-brand-border bg-white px-4 py-3 text-xs">
+      <span class="mr-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-brand-muted">Color key:</span>
+      {(["pure", "impure", "sys", "dep"] as Band[]).map((b) => (
+        <span class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-medium ${bandMeta[b].pill}`}>
+          <span class="h-2 w-2 rounded-full" style={`background:${bandMeta[b].hex}`} />
+          {bandMeta[b].label}
+        </span>
+      ))}
+    </div>
+  </section>
+
+  <!-- ====== 2. BIG DIAGRAM: RUST VS LEAN 4 ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// same family tree, wildly different life choices</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Types & structures map: Rust vs Lean 4">
+      Types &amp; structures map: Rust vs Lean 4
+    </h2>
+    <p class="mb-4 text-sm text-brand-muted">
+      Rust types and structures on the left, Lean 4 on the right. Lean 4 is <strong class="text-emerald-500">purely functional</strong> (plus <strong class="text-violet-500">dependent types</strong>): even I/O and state are modeled purely via monads (<code class={ic}>IO</code>, <code class={ic}>StateM</code>, <code class={ic}>ST</code>), with only <code class={ic}>unsafe</code> / <code class={ic}>dbg_trace</code> as impure escape hatches. Rust spans <strong class="text-emerald-500">pure FP</strong>, <strong class="text-lime-500">impure FP</strong>, and <strong class="text-amber-500">systems</strong>.
+    </p>
+
+    <figure class="mb-4 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 920 560" class="h-auto w-full min-w-[760px]" role="img" aria-label="Color-coded map of Rust types and structures versus Lean 4 types and structures">
+        <g font-family="Inter, sans-serif">
+          <!-- Column headers -->
+          <rect x="16" y="10" width="380" height="34" rx="8" fill="#18181B" />
+          <text x="206" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#FAFAFA">RUST</text>
+
+          <rect x="524" y="10" width="380" height="34" rx="8" fill="#18181B" />
+          <text x="714" y="32" text-anchor="middle" font-size="13" font-weight="700" fill="#FAFAFA">LEAN 4</text>
+
+          <text x="460" y="31" text-anchor="middle" font-size="10.5" font-weight="700" fill="#71717A">PARADIGM</text>
+
+          <!-- ===== BAND 1: PURE FUNCTIONAL (SHARED EMERALD) ===== -->
+          <rect x="16" y="58" width="380" height="128" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8" />
+          <text x="30" y="79" font-size="11" font-weight="700" fill="#065F46">PURE FUNCTIONAL OVERLAP</text>
+          <text x="30" y="99" font-size="11" fill="#18181B" font-family="monospace">struct, tuple (A, B), (), !</text>
+          <text x="30" y="118" font-size="11" fill="#18181B" font-family="monospace">enum (ADTs), exhaustive match</text>
+          <text x="30" y="137" font-size="11" fill="#18181B" font-family="monospace">Option&lt;T&gt;, Result&lt;T, E&gt;, ?</text>
+          <text x="30" y="156" font-size="11" fill="#18181B" font-family="monospace">trait, impl, generics &lt;T: Ord&gt;</text>
+          <text x="30" y="174" font-size="9.5" fill="#047857">Same ML core, but Rust does not enforce purity or HKTs</text>
+
+          <!-- Center badge 1 -->
+          <line x1="396" y1="122" x2="524" y2="122" stroke="#10B981" stroke-width="2" stroke-dasharray="4 3" />
+          <rect x="414" y="106" width="92" height="32" rx="16" fill="#059669" />
+          <text x="460" y="126" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">Pure FP</text>
+
+          <rect x="524" y="58" width="380" height="128" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8" />
+          <text x="538" y="79" font-size="11" font-weight="700" fill="#065F46">PURE FUNCTIONAL CORE</text>
+          <text x="538" y="99" font-size="11" fill="#18181B" font-family="monospace">structure, α × β, Unit, Empty</text>
+          <text x="538" y="118" font-size="11" fill="#18181B" font-family="monospace">inductive (direct recursive ADTs), match</text>
+          <text x="538" y="137" font-size="11" fill="#18181B" font-family="monospace">Option α, Except ε α, List α, Array α</text>
+          <text x="538" y="156" font-size="11" fill="#18181B" font-family="monospace">class, instance, Functor, Monad, do</text>
+          <text x="538" y="174" font-size="9.5" fill="#047857">Pure &amp; total by default, curried α → β, TCO, FBIP reuse</text>
+
+          <!-- ===== BAND 2: RUST IMPURE FP (LIME) ↔ LEAN PURE MONADIC FP (EMERALD) ===== -->
+          <rect x="16" y="202" width="380" height="132" rx="10" fill="#F7FEE7" stroke="#84CC16" stroke-width="1.8" />
+          <text x="30" y="223" font-size="11" font-weight="700" fill="#3F6212">IMPURE FUNCTIONAL (RUST)</text>
+          <text x="30" y="243" font-size="11" fill="#18181B" font-family="monospace">Fn / FnMut / FnOnce, move |x| ...</text>
+          <text x="30" y="262" font-size="11" fill="#18181B" font-family="monospace">Vec&lt;T&gt;, HashMap, Iterator (&amp;mut self)</text>
+          <text x="30" y="281" font-size="11" fill="#18181B" font-family="monospace">Box&lt;Expr&gt;, Rc&lt;T&gt;, Arc&lt;T&gt; (shared DAGs)</text>
+          <text x="30" y="300" font-size="11" fill="#18181B" font-family="monospace">Future, async/await, std::io, panic!</text>
+          <text x="30" y="320" font-size="9.5" fill="#4D7C0F">Side effects &amp; mutation are implicit in every fn signature</text>
+
+          <!-- Center badge 2 -->
+          <line x1="396" y1="268" x2="524" y2="268" stroke="#10B981" stroke-width="2" stroke-dasharray="4 3" />
+          <rect x="404" y="248" width="112" height="40" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.5" />
+          <text x="460" y="265" text-anchor="middle" font-size="9.5" font-weight="700" fill="#3F6212">Impure in Rust</text>
+          <text x="460" y="279" text-anchor="middle" font-size="9.5" font-weight="700" fill="#065F46">→ Pure in Lean</text>
+
+          <rect x="524" y="202" width="380" height="132" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8" />
+          <text x="538" y="223" font-size="11" font-weight="700" fill="#065F46">PURE FUNCTIONAL EFFECTS &amp; MONADS (LEAN)</text>
+          <text x="538" y="243" font-size="11" fill="#18181B" font-family="monospace">StateM σ α, ST σ α, IO.Ref / ST.Ref</text>
+          <text x="538" y="262" font-size="11" fill="#18181B" font-family="monospace">IO α (RealWorld token), ExceptT, partial def</text>
+          <text x="538" y="281" font-size="11" fill="#18181B" font-family="monospace">Perceus RC (pure API, in-place when rc == 1)</text>
+          <text x="538" y="300" font-size="11" fill="#18181B" font-family="monospace">Task α, IO.asTask, MetaM / TacticM</text>
+          <text x="538" y="320" font-size="9.5" fill="#047857">Still pure FP! Only unsafe / dbg_trace / @[extern] are impure</text>
+
+          <!-- ===== BAND 3: DIVERGENCE: RUST SYSTEMS (AMBER) vs LEAN DEPENDENT (VIOLET) ===== -->
+          <rect x="16" y="352" width="380" height="148" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.8" />
+          <text x="30" y="373" font-size="11" font-weight="700" fill="#92400E">RUST-ONLY: SYSTEMS &amp; AFFINE MEMORY</text>
+          <text x="30" y="393" font-size="11" fill="#18181B" font-family="monospace">&amp;'a T, &amp;'a mut T, lifetimes (NLL/Polonius)</text>
+          <text x="30" y="412" font-size="11" fill="#18181B" font-family="monospace">Cell, RefCell, UnsafeCell, Pin&lt;P&gt;</text>
+          <text x="30" y="431" font-size="11" fill="#18181B" font-family="monospace">Send, Sync, Drop (deterministic RAII)</text>
+          <text x="30" y="450" font-size="11" fill="#18181B" font-family="monospace">*const / *mut, unsafe, #[repr(C)], no_std</text>
+          <text x="30" y="469" font-size="11" fill="#18181B" font-family="monospace">[T; N] (limited const generics), u8..u128</text>
+          <text x="30" y="488" font-size="9.5" fill="#B45309">Proves: no UB / data races, zero GC, bare-metal control</text>
+
+          <!-- Center divergence -->
+          <line x1="396" y1="426" x2="524" y2="426" stroke="#A1A1AA" stroke-width="1.5" stroke-dasharray="2 4" />
+          <rect x="414" y="408" width="92" height="36" rx="8" fill="#F4F4F5" stroke="#D4D4D8" />
+          <text x="460" y="423" text-anchor="middle" font-size="9.5" font-weight="700" fill="#52525B">NO DIRECT</text>
+          <text x="460" y="436" text-anchor="middle" font-size="9.5" font-weight="700" fill="#52525B">EQUIVALENT</text>
+
+          <rect x="524" y="352" width="380" height="148" rx="10" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.8" />
+          <text x="538" y="373" font-size="11" font-weight="700" fill="#5B21B6">LEAN-ONLY: DEPENDENT TYPES &amp; PROOFS</text>
+          <text x="538" y="393" font-size="11" fill="#18181B" font-family="monospace">(x : α) → β x (Π), (x : α) × β x (Σ)</text>
+          <text x="538" y="412" font-size="11" fill="#18181B" font-family="monospace">&#123; x : α // P x &#125; (Subtype), Fin n, Vector α n</text>
+          <text x="538" y="431" font-size="11" fill="#18181B" font-family="monospace">Prop, a = b (Eq), theorem, proof erasure</text>
+          <text x="538" y="450" font-size="11" fill="#18181B" font-family="monospace">by simp / omega / grind, small trusted kernel</text>
+          <text x="538" y="469" font-size="11" fill="#18181B" font-family="monospace">Quot r, Sort u (Prop : Type 0 : Type 1 : …)</text>
+          <text x="538" y="488" font-size="9.5" fill="#6D28D9">Proves: arbitrary theorems, termination &amp; invariants</text>
+
+          <!-- Bridge bar at bottom -->
+          <rect x="16" y="514" width="888" height="36" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4" />
+          <text x="460" y="537" text-anchor="middle" font-size="11.5" font-weight="600" fill="#1E40AF">
+            Bridge: Aeneas (Charon/LLBC) translates safe Rust (&amp;mut) → pure functional Lean 4 models for machine-checked proofs
+          </text>
+        </g>
+      </svg>
+    </figure>
+  </section>
+
+  <!-- ====== 3. BIG COLOR-CODED COMPARISON TABLE ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// the Rosetta Stone nobody asked for, everyone needed</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="All types & structures: Rust vs Lean">
+      All types &amp; structures: Rust vs Lean
+    </h2>
+    <p class="mb-4 text-sm text-brand-muted">
+      Every cell is tinted with its paradigm color so you can scan at a glance where Rust sits in <strong class="text-emerald-500">Pure FP</strong>, <strong class="text-lime-500">Impure FP</strong>, or <strong class="text-amber-500">Systems</strong>, while Lean 4 stays in <strong class="text-emerald-500">Pure FP</strong> and <strong class="text-violet-500">Dependent Types</strong>.
+    </p>
+
+    <figure class="overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full border-collapse text-left text-xs sm:text-[13px]">
+        <thead>
+          <tr class="border-b border-brand-border bg-gray-50 font-mono text-[11px] uppercase tracking-wider text-brand-muted">
+            <th class="px-3.5 py-3 w-44">Concept</th>
+            <th class="px-3.5 py-3 w-[28%]">Rust</th>
+            <th class="px-3.5 py-3 w-[28%]">Lean</th>
+            <th class="px-3.5 py-3">Key difference / FP limit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {typeGroups.map((g) => (
+            <>
+              <tr class="border-y border-brand-border bg-gray-100/90">
+                <td colspan="4" class="px-3.5 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-brand-text">
+                  // {g.group}
+                </td>
+              </tr>
+              {g.rows.map((row) => {
+                const rm = bandMeta[row.rustBand];
+                const lm = bandMeta[row.leanBand];
+                return (
+                  <tr class="border-b border-brand-border/60 align-top">
+                    <td class="px-3.5 py-3 font-semibold text-brand-text">{row.concept}</td>
+                    <td class={`border-l-4 px-3.5 py-3 ${rm.border} ${rm.cellBg}`}>
+                      <span class={`mb-1 inline-block rounded border px-1.5 py-0.2 font-mono text-[9.5px] font-semibold uppercase tracking-wide ${rm.pill}`}>
+                        {rm.short}
+                      </span>
+                      <div class="leading-snug text-brand-body">
+                        {segs(row.rust).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+                      </div>
+                    </td>
+                    <td class={`border-l-4 px-3.5 py-3 ${lm.border} ${lm.cellBg}`}>
+                      <span class={`mb-1 inline-block rounded border px-1.5 py-0.2 font-mono text-[9.5px] font-semibold uppercase tracking-wide ${lm.pill}`}>
+                        {lm.short}
+                      </span>
+                      <div class="leading-snug text-brand-body">
+                        {segs(row.lean).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+                      </div>
+                    </td>
+                    <td class="px-3.5 py-3 text-xs leading-relaxed text-brand-body">
+                      {segs(row.note).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+                    </td>
+                  </tr>
+                );
+              })}
+            </>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  </section>
+
+  <!-- ====== 4. ML LINEAGE & PERCEUS / FBIP VS RUST ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// how to mutate memory while swearing you didn't</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="ML lineage & Perceus / FBIP vs. Rust">
+      ML lineage &amp; Perceus / FBIP vs. Rust
+    </h2>
+
+    <div class="mb-5 grid gap-4 sm:grid-cols-2">
+      <div class="rounded-xl border border-brand-border bg-white p-4">
+        <p class="mb-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-700">ML family</p>
+        <p class="text-xs leading-relaxed text-brand-body">
+          From Milner's <strong class="text-brand-text">ML</strong> (1973) to <strong class="text-brand-text">OCaml, Haskell, Rocq, Lean</strong>, and <strong class="text-brand-text">Rust</strong>: ADTs, exhaustive <code class={ic}>match</code>, type inference, and generics.
+        </p>
+      </div>
+      <div class="rounded-xl border border-brand-border bg-white p-4">
+        <p class="mb-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-violet-700">Perceus / FBIP</p>
+        <p class="text-xs leading-relaxed text-brand-body">
+          Lean 4's reference counting (no tracing GC): each object tracks its <strong class="text-brand-text">reference count (<code class={ic}>rc</code>)</strong>, the number of live pointers to it. When <code class={ic}>rc == 1</code> at runtime, a pure update mutates memory in place (<strong class="text-brand-text">Functional But In-Place</strong>).
+        </p>
+      </div>
+    </div>
+
+    <!-- High-level visual diagram: Updating a value x -->
+    <figure class="overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-5">
+      <p class="mb-3 text-xs font-semibold text-brand-text">Updating <code class={ic}>x</code> without a GC: replacing index <code class={ic}>0</code> of an array <code class={ic}>x</code> with <code class={ic}>99</code></p>
+      <svg viewBox="0 0 900 250" class="h-auto w-full min-w-[680px]" role="img" aria-label="High-level comparison of Lean 4 Perceus FBIP, Rust Rc::make_mut, and Rust &mut T">
+        <g font-family="Inter, sans-serif">
+          <!-- Column 1: Lean 4 -->
+          <rect x="10" y="8" width="280" height="234" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8" />
+          <rect x="10" y="8" width="280" height="40" rx="12" fill="#059669" />
+          <rect x="10" y="34" width="280" height="14" fill="#059669" />
+          <text x="150" y="27" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">Lean 4: Perceus / FBIP</text>
+          <text x="150" y="42" text-anchor="middle" font-size="9.5" fill="#D1FAE5">Automatic runtime check</text>
+
+          <rect x="24" y="58" width="252" height="24" rx="6" fill="#18181B" />
+          <text x="150" y="74" text-anchor="middle" font-size="10" fill="#6EE7B7" font-family="monospace">let x := x.set 0 99</text>
+
+          <rect x="24" y="92" width="252" height="42" rx="8" fill="#FFFFFF" stroke="#10B981" />
+          <text x="150" y="110" text-anchor="middle" font-size="10.5" font-weight="700" fill="#065F46">Unique (rc == 1)</text>
+          <text x="150" y="126" text-anchor="middle" font-size="10" fill="#047857">✓ Edit in place</text>
+
+          <rect x="24" y="144" width="252" height="42" rx="8" fill="#FFFFFF" stroke="#A1A1AA" />
+          <text x="150" y="162" text-anchor="middle" font-size="10.5" font-weight="700" fill="#3F3F46">Shared (rc &gt; 1)</text>
+          <text x="150" y="178" text-anchor="middle" font-size="10" fill="#71717A">Copy first (stays pure)</text>
+
+          <text x="150" y="218" text-anchor="middle" font-size="10" font-weight="700" fill="#065F46">Pure code, no lifetimes</text>
+
+          <!-- Column 2: Rust Rc::make_mut -->
+          <rect x="310" y="8" width="280" height="234" rx="12" fill="#F7FEE7" stroke="#84CC16" stroke-width="1.8" />
+          <rect x="310" y="8" width="280" height="40" rx="12" fill="#65A30D" />
+          <rect x="310" y="34" width="280" height="14" fill="#65A30D" />
+          <text x="450" y="27" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">Rust: Rc::make_mut</text>
+          <text x="450" y="42" text-anchor="middle" font-size="9.5" fill="#ECFCCB">Manual runtime equivalent</text>
+
+          <rect x="324" y="58" width="252" height="24" rx="6" fill="#18181B" />
+          <text x="450" y="74" text-anchor="middle" font-size="10" fill="#BEF264" font-family="monospace">Rc::make_mut(&amp;mut x)[0] = 99;</text>
+
+          <rect x="324" y="92" width="252" height="42" rx="8" fill="#FFFFFF" stroke="#84CC16" />
+          <text x="450" y="110" text-anchor="middle" font-size="10.5" font-weight="700" fill="#3F6212">Unique (count == 1)</text>
+          <text x="450" y="126" text-anchor="middle" font-size="10" fill="#4D7C0F">✓ Edit in place via &amp;mut</text>
+
+          <rect x="324" y="144" width="252" height="42" rx="8" fill="#FFFFFF" stroke="#A1A1AA" />
+          <text x="450" y="162" text-anchor="middle" font-size="10.5" font-weight="700" fill="#3F3F46">Shared (count &gt; 1)</text>
+          <text x="450" y="178" text-anchor="middle" font-size="10" fill="#71717A">Clone first, then &amp;mut</text>
+
+          <text x="450" y="218" text-anchor="middle" font-size="10" font-weight="700" fill="#3F6212">Opt-in Copy-on-Write</text>
+
+          <!-- Column 3: Rust &mut T -->
+          <rect x="610" y="8" width="280" height="234" rx="12" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.8" />
+          <rect x="610" y="8" width="280" height="40" rx="12" fill="#D97706" />
+          <rect x="610" y="34" width="280" height="14" fill="#D97706" />
+          <text x="750" y="27" text-anchor="middle" font-size="12" font-weight="700" fill="#FFFFFF">Rust: &amp;mut T (default)</text>
+          <text x="750" y="42" text-anchor="middle" font-size="9.5" fill="#FEF3C7">Static compile-time check</text>
+
+          <rect x="624" y="58" width="252" height="24" rx="6" fill="#18181B" />
+          <text x="750" y="74" text-anchor="middle" font-size="10" fill="#FDE68A" font-family="monospace">x[0] = 99;</text>
+
+          <rect x="624" y="92" width="252" height="42" rx="8" fill="#FFFFFF" stroke="#F59E0B" />
+          <text x="750" y="110" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400E">Unique (guaranteed)</text>
+          <text x="750" y="126" text-anchor="middle" font-size="10" fill="#B45309">✓ Always in place (0 check)</text>
+
+          <rect x="624" y="144" width="252" height="42" rx="8" fill="#FEF2F2" stroke="#EF4444" stroke-dasharray="4 3" />
+          <text x="750" y="162" text-anchor="middle" font-size="10.5" font-weight="700" fill="#991B1B">Shared</text>
+          <text x="750" y="178" text-anchor="middle" font-size="10" fill="#B91C1C">✗ Rejected by borrowck</text>
+
+          <text x="750" y="218" text-anchor="middle" font-size="10" font-weight="700" fill="#92400E">0 RC overhead, needs lifetimes</text>
+        </g>
+      </svg>
+      <figcaption class="mt-3 border-t border-brand-border/70 pt-3 text-xs leading-relaxed text-brand-body">
+        <strong class="text-brand-text">Why compare these three lines?</strong> All three replace element <code class={ic}>0</code> of an array <code class={ic}>x</code> with <code class={ic}>99</code> without a tracing GC. In pure FP, copying the whole array on every update would be <code class={ic}>O(n)</code>. Lean 4's <code class={ic}>let x := x.set 0 99</code> stays pure conceptually, but silently mutates in place (<code class={ic}>O(1)</code>) whenever <code class={ic}>rc == 1</code>. Rust's <code class={ic}>Rc::make_mut(&amp;mut x)[0] = 99;</code> does that exact same runtime check manually (opt-in Copy-on-Write), while Rust's default <code class={ic}>x[0] = 99;</code> moves the uniqueness check to compile time (zero refcount, zero runtime branch).
+      </figcaption>
+    </figure>
+  </section>
+
+  <!-- ====== 4. CONCRETE EXAMPLE: SAME INVARIANT ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// no Option, no panic, just a math degree</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Head of a non-empty list">
+      Head of a non-empty list
+    </h2>
+    <p class="mb-4 text-sm text-brand-muted">
+      In Rust, you either pay a runtime check (<code class={ic}>Option</code> / panic) or hide a representation behind module privacy. In Lean 4, the precondition is a proof parameter in the type itself, checked at compile time and erased before execution.
+    </p>
+    <div class="grid gap-4 *:min-w-0 md:grid-cols-2">
+      <article class="flex flex-col rounded-xl border border-brand-border bg-white p-4">
+        <p class="mb-2 font-mono text-xs font-semibold uppercase tracking-wider text-amber-700">Rust</p>
+        <div class={codeBox} set:html={rustHeadHtml} />
+      </article>
+      <article class="flex flex-col rounded-xl border border-brand-border bg-white p-4">
+        <p class="mb-2 font-mono text-xs font-semibold uppercase tracking-wider text-violet-700">Lean 4</p>
+        <div class={codeBox} set:html={leanHeadHtml} />
+      </article>
+    </div>
+  </section>
+
+  <!-- ====== 5. RUST'S LIMITS IN FUNCTIONAL PROGRAMMING ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// why rustc refuses to be Haskell</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Rust's limits in functional programming">
+      Rust's limits in functional programming
+    </h2>
+    <p class="mb-6 text-sm leading-relaxed text-brand-body">
+      Rust adopts ML's surface ergonomics (ADTs, exhaustive <code class={ic}>match</code>, iterators, closures, traits), which is why it feels functional in the small. In practice, its systems constraints (no GC, monomorphization, explicit memory layout, affine ownership) impose <strong class="text-brand-text">seven hard limits</strong> on functional programming:
+    </p>
+
+    <div class="space-y-4">
+      {fpLimits.map((lim) => {
+        const bm = bandMeta[lim.band];
+        return (
+          <article class={`rounded-xl border border-brand-border border-l-4 bg-white p-4 sm:p-5 ${bm.border}`}>
+            <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+              <h3 class="text-base font-semibold text-brand-text">{lim.title}</h3>
+              <span class={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider ${bm.pill}`}>
+                {bm.label}
+              </span>
+            </div>
+            <p class="mb-3 text-sm leading-relaxed text-brand-body">
+              {segs(lim.summary).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+            </p>
+            <div class={codeBox} set:html={lim.html} />
+            <div class="mt-3 grid gap-3 border-t border-brand-border/70 pt-3 text-xs sm:grid-cols-2">
+              <div>
+                <p class="mb-0.5 font-mono text-[10px] uppercase tracking-wider text-violet-700">In Lean 4 / FP</p>
+                <p class="leading-relaxed text-brand-body">
+                  {segs(lim.contrast).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+                </p>
+              </div>
+              <div>
+                <p class="mb-0.5 font-mono text-[10px] uppercase tracking-wider text-emerald-700">Rust workaround</p>
+                <p class="leading-relaxed text-brand-body">
+                  {segs(lim.workaround).map((s) => (s.code ? <code class={ic}>{s.t}</code> : s.t))}
+                </p>
+              </div>
+            </div>
+          </article>
+        );
+      })}
+    </div>
+  </section>
+
+  <!-- ====== 6. USE CASES: RUST + LEAN 4 IN PRACTICE ====== -->
+  <section class="mb-14">
+    <p class="mono-eyebrow mb-2">// when "if it compiles, it works" isn't enough</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Use cases: closing Rust's verification gaps with Lean 4">
+      Use cases: closing Rust's verification gaps with Lean 4
+    </h2>
+    <p class="mb-5 text-sm leading-relaxed text-brand-body">
+      <code class={ic}>rustc</code> only proves one slice of correctness: memory and thread safety inside safe Rust. Real systems have three huge blind spots beyond the borrow checker: <strong class="text-brand-text">functional logic &amp; panic freedom</strong>, <strong class="text-brand-text"><code class={ic}>unsafe</code> Rust preconditions</strong>, and <strong class="text-brand-text">GPU / hardware concurrency</strong>. Modern Rust-to-Lean 4 tools target each gap directly:
+    </p>
+
+    <!-- High-level Rust verification gap diagram -->
+    <figure class="mb-8 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <p class="mb-3 text-sm font-semibold text-brand-text">Which parts of a Rust program need Lean 4 formal verification?</p>
+      <svg viewBox="0 0 920 430" class="h-auto w-full min-w-[760px]" role="img" aria-label="High-level diagram showing which layers of Rust are checked by rustc versus verified in Lean 4 by Aeneas, Google Anneal, and NVIDIA CUDA-Oxide">
+        <defs>
+          <marker id="uc-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#6D28D9" />
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif">
+          <!-- Column headers -->
+          <rect x="14" y="10" width="350" height="32" rx="7" fill="#18181B" />
+          <text x="189" y="30" text-anchor="middle" font-size="12" font-weight="700" fill="#FAFAFA">LAYER OF A RUST PROGRAM</text>
+
+          <rect x="384" y="10" width="168" height="32" rx="7" fill="#3F3F46" />
+          <text x="468" y="30" text-anchor="middle" font-size="11.5" font-weight="700" fill="#FAFAFA">PROVED BY rustc?</text>
+
+          <rect x="572" y="10" width="334" height="32" rx="7" fill="#5B21B6" />
+          <text x="739" y="30" text-anchor="middle" font-size="12" font-weight="700" fill="#FAFAFA">LEAN 4 VERIFICATION TOOL</text>
+
+          <!-- Row 1: Safe Rust memory safety -->
+          <rect x="14" y="54" width="350" height="62" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.6" />
+          <text x="28" y="76" font-size="11.5" font-weight="700" fill="#065F46">1. Safe Rust memory &amp; thread safety</text>
+          <text x="28" y="96" font-size="10" fill="#047857">No UAF, no dangling refs, no CPU data races</text>
+
+          <rect x="384" y="54" width="168" height="62" rx="9" fill="#DCFCE7" stroke="#16A34A" stroke-width="1.6" />
+          <text x="468" y="81" text-anchor="middle" font-size="12" font-weight="700" fill="#166534">✓ YES</text>
+          <text x="468" y="99" text-anchor="middle" font-size="9.5" fill="#15803D">borrowck + Send/Sync</text>
+
+          <rect x="572" y="54" width="334" height="62" rx="9" fill="#F4F4F5" stroke="#D4D4D8" stroke-dasharray="4 3" />
+          <text x="739" y="81" text-anchor="middle" font-size="11" font-weight="600" fill="#52525B">Already guaranteed by rustc</text>
+          <text x="739" y="98" text-anchor="middle" font-size="9.5" fill="#71717A">(and borrowck makes downstream Lean models cleaner)</text>
+
+          <!-- Row 2: Safe Rust functional correctness -->
+          <rect x="14" y="130" width="350" height="72" rx="9" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.6" />
+          <text x="28" y="152" font-size="11.5" font-weight="700" fill="#92400E">2. Safe Rust logic &amp; panic freedom</text>
+          <text x="28" y="170" font-size="10" fill="#78350F">Crypto specs, algorithmic invariants, no OOB panics,</text>
+          <text x="28" y="185" font-size="10" fill="#78350F">no integer overflow, termination</text>
+
+          <rect x="384" y="130" width="168" height="72" rx="9" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.5" />
+          <text x="468" y="160" text-anchor="middle" font-size="12" font-weight="700" fill="#991B1B">✗ GAP</text>
+          <text x="468" y="178" text-anchor="middle" font-size="9.5" fill="#B91C1C">Compiles with panics &amp; bugs</text>
+
+          <line x1="552" y1="166" x2="569" y2="166" stroke="#6D28D9" stroke-width="1.8" marker-end="url(#uc-arrow)" />
+
+          <rect x="572" y="130" width="334" height="72" rx="9" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" />
+          <text x="586" y="152" font-size="11.5" font-weight="700" fill="#5B21B6">Aeneas &amp; hax (Charon / LLBC → Lean 4)</text>
+          <text x="586" y="170" font-size="10" fill="#4C1D95">Lifts safe Rust (&amp;mut) into pure Lean 4; hax adds</text>
+          <text x="586" y="185" font-size="10" fill="#4C1D95">inline #[hax_lib] specs, core models &amp; mvcgen</text>
+
+          <!-- Row 3: unsafe Rust -->
+          <rect x="14" y="216" width="350" height="72" rx="9" fill="#FFF1F2" stroke="#F43F5E" stroke-width="1.6" />
+          <text x="28" y="238" font-size="11.5" font-weight="700" fill="#9F1239">3. unsafe Rust &amp; precondition contracts</text>
+          <text x="28" y="256" font-size="10" fill="#881337">Raw pointers, unchecked_div_exact, invariants where</text>
+          <text x="28" y="271" font-size="10" fill="#881337">type-safe inputs can still trigger runtime UB</text>
+
+          <rect x="384" y="216" width="168" height="72" rx="9" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.5" />
+          <text x="468" y="246" text-anchor="middle" font-size="12" font-weight="700" fill="#991B1B">✗ GAP</text>
+          <text x="468" y="264" text-anchor="middle" font-size="9.5" fill="#B91C1C">unsafe opts out of rustc</text>
+
+          <line x1="552" y1="252" x2="569" y2="252" stroke="#6D28D9" stroke-width="1.8" marker-end="url(#uc-arrow)" />
+
+          <rect x="572" y="216" width="334" height="72" rx="9" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" />
+          <text x="586" y="238" font-size="11.5" font-weight="700" fill="#5B21B6">Google Anneal (cargo anneal verify)</text>
+          <text x="586" y="256" font-size="10" fill="#4C1D95">Mechanized Rust MIR semantics in Lean 4 (lean-miri /</text>
+          <text x="586" y="271" font-size="10" fill="#4C1D95">MiniRust) proving UB-freedom + specs, auditable receipt</text>
+
+          <!-- Row 4: GPU kernels & hardware concurrency -->
+          <rect x="14" y="302" width="350" height="72" rx="9" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.6" />
+          <text x="28" y="324" font-size="11.5" font-weight="700" fill="#1E40AF">4. GPU kernels &amp; SIMT concurrency</text>
+          <text x="28" y="342" font-size="10" fill="#1E3A8A">Thread-indexed bounds, shared-memory races,</text>
+          <text x="28" y="357" font-size="10" fill="#1E3A8A">barrier uniformity, async hardware (TMA / TMEM)</text>
+
+          <rect x="384" y="302" width="168" height="72" rx="9" fill="#FEE2E2" stroke="#EF4444" stroke-width="1.5" />
+          <text x="468" y="332" text-anchor="middle" font-size="12" font-weight="700" fill="#991B1B">✗ GAP</text>
+          <text x="468" y="350" text-anchor="middle" font-size="9.5" fill="#B91C1C">CPU borrowck is GPU-blind</text>
+
+          <line x1="552" y1="338" x2="569" y2="338" stroke="#6D28D9" stroke-width="1.8" marker-end="url(#uc-arrow)" />
+
+          <rect x="572" y="302" width="334" height="72" rx="9" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" />
+          <text x="586" y="324" font-size="11.5" font-weight="700" fill="#5B21B6">NVIDIA CUDA-Oxide (#[verify] → Lean 4)</text>
+          <text x="586" y="342" font-size="10" fill="#4C1D95">Exports PostMem2Reg MIR to Lean 4 (0 sorryAx);</text>
+          <text x="586" y="357" font-size="10" fill="#4C1D95">proves bounds/races/barriers &amp; elides PTX checks</text>
+
+          <!-- Bottom boundary -->
+          <rect x="14" y="388" width="892" height="32" rx="7" fill="#F4F4F5" stroke="#D4D4D8" />
+          <text x="460" y="408" text-anchor="middle" font-size="10.5" fill="#52525B">
+            Outside the Rust Abstract Machine: raw C FFI, inline asm!, and silicon hardware still sit outside MIR and must be axiomatized.
+          </text>
+        </g>
+      </svg>
+    </figure>
+
+    <!-- Aeneas, hax, and Anneal summary cards -->
+    <div class="mb-8 grid gap-4 md:grid-cols-3">
+      <article class="rounded-xl border border-brand-border border-l-4 border-l-violet-500 bg-white p-5">
+        <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-violet-700">Safe Rust → Pure Lean 4</p>
+        <h3 class="mt-1 text-base font-semibold text-brand-text">
+          <a href="https://github.com/AeneasVerif/aeneas" target="_blank" rel="noopener" class={link}>Aeneas</a>
+        </h3>
+        <p class="mt-2 text-xs leading-relaxed text-brand-body">
+          Targets <strong class="text-brand-text">safe Rust</strong> (crypto, parsers, data structures). Because borrowck eliminates mutable aliasing, Aeneas (via Charon/LLBC) translates imperative <code class={ic}>&amp;mut</code> Rust into clean, pointer-free pure functional Lean 4 functions for correctness and panic-freedom proofs.
+        </p>
+      </article>
+      <article class="rounded-xl border border-brand-border border-l-4 border-l-emerald-500 bg-white p-5">
+        <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Inline Specs + Lean Workflow</p>
+        <h3 class="mt-1 text-base font-semibold text-brand-text">
+          <a href="https://github.com/cryspen/hax" target="_blank" rel="noopener" class={link}>hax</a>
+        </h3>
+        <p class="mt-2 text-xs leading-relaxed text-brand-body">
+          Runs <code class={ic}>cargo hax into lean</code> (powered by Charon + Aeneas since v0.4) and adds the developer workflow on top: inline Rust specs (<code class={ic}>#[hax_lib::requires]</code> / <code class={ic}>ensures</code>), Rust-written <code class={ic}>core</code>/<code class={ic}>std</code> models, and <code class={ic}>mvcgen</code>/<code class={ic}>grind</code> proof automation (used on OpenMLS &amp; libcrux).
+        </p>
+      </article>
+      <article class="rounded-xl border border-brand-border border-l-4 border-l-rose-500 bg-white p-5">
+        <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-rose-700">unsafe Rust + Contracts → Lean 4 MIR</p>
+        <h3 class="mt-1 text-base font-semibold text-brand-text">
+          <a href="https://github.com/google/anneal" target="_blank" rel="noopener" class={link}>Google Anneal</a>
+        </h3>
+        <p class="mt-2 text-xs leading-relaxed text-brand-body">
+          Extends Rust's promise to <strong class="text-brand-text"><code class={ic}>unsafe</code> Rust</strong> and custom contracts (e.g. <code class={ic}>unchecked_div_exact</code>). <code class={ic}>cargo anneal verify</code> checks <code class={ic}>rustc</code> MIR against mechanized Lean 4 semantics (<code class={ic}>lean-miri</code> / <code class={ic}>MiniRust</code>) in sandboxed Lean and emits an auditable receipt.
+        </p>
+      </article>
+    </div>
+
+    <!-- NVIDIA CUDA-Oxide deep-dive -->
+    <article class="rounded-xl border border-brand-border border-l-4 border-l-emerald-500 bg-white p-5 sm:p-6">
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <div>
+          <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-700">Production GPU Use Case (Dec 2026)</p>
+          <h3 class="mt-0.5 text-lg font-semibold text-brand-text">
+            NVIDIA <code class={ic}>cuda-rust</code> / <code class={ic}>cuda-oxide v0.5.0</code>: Provably Safe GPU Kernels with Lean 4
+          </h3>
+        </div>
+        <div class="flex flex-wrap gap-3 font-mono text-xs">
+          <a href="https://github.com/NVIDIA/cuda-rust" target="_blank" rel="noopener" class={link}>GitHub repo</a>
+          <a href="https://github.com/NVIDIA/cuda-rust/releases/tag/cuda-oxide%2Fv0.5.0" target="_blank" rel="noopener" class={link}>v0.5.0 release</a>
+          <a href="https://www.phoronix.com/news/NVIDIA-CUDA-Oxide-0.5" target="_blank" rel="noopener" class={link}>Phoronix</a>
+        </div>
+      </div>
+
+      <p class="mb-4 text-sm leading-relaxed text-brand-body">
+        In December 2026, NVIDIA's experimental Rust-to-CUDA compiler (<code class={ic}>cuda-oxide v0.5.0</code>) shipped preview support for <strong class="text-brand-text">compile-time Lean 4 verification</strong> via <code class={ic}>#[verify(...)]</code>. Instead of choosing between slow runtime bounds checks or dangerous <code class={ic}>unsafe</code> GPU pointer arithmetic, Lean 4 proves the kernel safe at compile time so the compiler can safely erase the runtime checks before emitting PTX.
+      </p>
+
+      <!-- CUDA-Oxide pipeline SVG -->
+      <figure class="mb-4 overflow-x-auto rounded-lg border border-brand-border bg-gray-50 p-3 sm:p-4">
+        <svg viewBox="0 0 860 116" class="h-auto w-full min-w-[660px]" role="img" aria-label="NVIDIA CUDA-Oxide Lean 4 verification pipeline from Rust kernel to PTX">
+          <defs>
+            <marker id="co-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,0 L10,5 L0,10 z" fill="#52525B" />
+            </marker>
+          </defs>
+          <g font-family="Inter, sans-serif">
+            <rect x="8" y="22" width="182" height="72" rx="8" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1.6" />
+            <text x="99" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#92400E">Rust #[kernel]</text>
+            <text x="99" y="66" text-anchor="middle" font-size="10" fill="#78350F" font-family="monospace">+ #[verify(...)]</text>
+            <text x="99" y="82" text-anchor="middle" font-size="9.5" fill="#B45309">zero unsafe blocks</text>
+
+            <line x1="190" y1="58" x2="220" y2="58" stroke="#52525B" stroke-width="1.6" marker-end="url(#co-arrow)" />
+
+            <rect x="224" y="22" width="170" height="72" rx="8" fill="#FFFFFF" stroke="#71717A" stroke-width="1.5" />
+            <text x="309" y="48" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">PostMem2Reg MIR</text>
+            <text x="309" y="66" text-anchor="middle" font-size="9.5" fill="#52525B">lean-exporter /</text>
+            <text x="309" y="81" text-anchor="middle" font-size="9.5" fill="#52525B">cargo oxide lean-export</text>
+
+            <line x1="394" y1="58" x2="424" y2="58" stroke="#52525B" stroke-width="1.6" marker-end="url(#co-arrow)" />
+
+            <rect x="428" y="22" width="200" height="72" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" />
+            <text x="528" y="47" text-anchor="middle" font-size="11.5" font-weight="700" fill="#5B21B6">Lean 4 Proofs</text>
+            <text x="528" y="65" text-anchor="middle" font-size="10" fill="#4C1D95">oxide-proofs-preview</text>
+            <text x="528" y="81" text-anchor="middle" font-size="9.5" fill="#6D28D9">0 sorryAx, automated</text>
+
+            <line x1="628" y1="58" x2="658" y2="58" stroke="#52525B" stroke-width="1.6" marker-end="url(#co-arrow)" />
+
+            <rect x="662" y="22" width="190" height="72" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.8" />
+            <text x="757" y="47" text-anchor="middle" font-size="11.5" font-weight="700" fill="#065F46">Emitted PTX / Cubin</text>
+            <text x="757" y="65" text-anchor="middle" font-size="9.5" fill="#047857">proven mir.assert bounds</text>
+            <text x="757" y="81" text-anchor="middle" font-size="9.5" fill="#047857">checks elided (SOL speed)</text>
+          </g>
+        </svg>
+      </figure>
+
+      <div class="grid gap-4 text-xs sm:grid-cols-2">
+        <div>
+          <p class="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-violet-700">What Lean 4 proves automatically</p>
+          <ul class="list-disc space-y-1 pl-4 leading-relaxed text-brand-body">
+            <li><code class={ic}>no_oob_idx</code>: all slice &amp; <code class={ic}>SharedArray</code> indices stay in bounds across threads.</li>
+            <li><code class={ic}>no_data_race</code>, <code class={ic}>disjoint_writes</code>, <code class={ic}>writes_all_elems</code>: race-free parallel memory access.</li>
+            <li><code class={ic}>uniform_barriers</code> &amp; <code class={ic}>tmem_lifecycle</code>: warp-uniform barrier convergence and async tensor-memory lifecycles.</li>
+          </ul>
+        </div>
+        <div>
+          <p class="mb-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-700">Why it is a milestone for Rust + Lean</p>
+          <ul class="list-disc space-y-1 pl-4 leading-relaxed text-brand-body">
+            <li><strong class="text-brand-text">Proof-driven optimization</strong>: proven <code class={ic}>mir.assert</code> bounds checks are stripped before PTX codegen.</li>
+            <li><strong class="text-brand-text">Zero-<code class={ic}>unsafe</code> speed of light</strong>: scales from 1D vector add up to <code class={ic}>safe_gemm_sol_final</code> (warp-specialized Blackwell <code class={ic}>tcgen05</code>, TMA, TMEM, 2-CTA cluster GEMM).</li>
+            <li><strong class="text-brand-text">Zero per-kernel manual proofs</strong>: backed by a 45-pair GPU synchronization bug/fix verification suite.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+  </section>
+
+  <!-- ====== 7. WHEN TO USE WHICH & THE BRIDGE ====== -->
+  <section class="mb-10">
+    <p class="mono-eyebrow mb-2">// spoiler: you might end up using both</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="When to use which and how they work together">
+      When to use which and how they work together
+    </h2>
+
+    <div class="mb-6 grid gap-4 sm:grid-cols-2">
+      <div class="rounded-xl border border-brand-border border-l-4 border-l-amber-500 bg-white p-5">
+        <p class="font-mono text-xs uppercase tracking-wider text-amber-700">Pick Rust when…</p>
+        <ul class="mt-2 list-disc space-y-1.5 pl-4 text-sm text-brand-body">
+          <li>You need bare-metal, OS kernel, firmware, or embedded (<code class={ic}>no_std</code>) control.</li>
+          <li>Deterministic tail latency, inline memory layout, SIMD, or C ABI interop matter.</li>
+          <li>You want pure-FP ergonomics in the small with in-place mutable speed underneath.</li>
+        </ul>
+      </div>
+      <div class="rounded-xl border border-brand-border border-l-4 border-l-violet-500 bg-white p-5">
+        <p class="font-mono text-xs uppercase tracking-wider text-violet-700">Pick Lean 4 when…</p>
+        <ul class="mt-2 list-disc space-y-1.5 pl-4 text-sm text-brand-body">
+          <li>You need machine-checked proofs of algorithms, crypto, protocols, or mathematics.</li>
+          <li>You want full dependent types, HKTs/monads, pure functional abstraction, and custom tactics.</li>
+          <li>High assurance matters more than controlling every byte of stack layout.</li>
+        </ul>
+      </div>
+    </div>
+
+    <figure class={defBox}>
+      <p class="mb-1 text-sm font-bold text-brand-text">The bridge: Rust's borrow checker makes Lean 4 proofs easier</p>
+      <p class="text-sm leading-relaxed text-brand-body">
+        Because safe Rust forbids mutable aliasing, tools like <strong class="text-brand-text">Aeneas</strong> (via Charon/LLBC) translate imperative <code class={ic}>&amp;mut</code> Rust directly into clean, pointer-free, pure functional Lean 4 code, turning mutable borrows into backward state-passing functions. You write fast systems code in Rust and prove its functional correctness in Lean 4.
+      </p>
+      <p class="mt-3 text-xs text-brand-muted">
+        Related cheat sheets: <a href="/borrow-checker" class={link}>Borrow Checker (Rust VS the World)</a>, <a href="/fv" class={link}>Formal Verification</a>, <a href="/pl-timeline" class={link}>PL Timeline</a>
+      </p>
+    </figure>
+  </section>
+
+  <!-- ====== 8. LEARNING QUIZ ====== -->
+  <section class="mb-10">
+    <p class="mono-eyebrow mb-2">// prove you actually read the table</p>
+    <h2 class="glitch mb-4 text-xl font-semibold text-brand-text" data-text="Learning quiz">
+      Learning quiz
+    </h2>
+    <RustVsLeanQuiz client:visible />
+  </section>
+</BaseLayout>

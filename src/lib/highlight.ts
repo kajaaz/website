@@ -18,6 +18,7 @@ const LANG_LIST: BundledLanguage[] = [
   "haskell",
   "prolog",
   "coq",
+  "lean4",
   "cpp",
   "csharp",
   "ruby",
