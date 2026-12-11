@@ -177,22 +177,511 @@ const smtTools = [
       They differ mainly in <strong class="text-brand-text">where trust lives</strong>. Kernel-checked systems re-verify every proof through a minimal core; SMT-backed systems trade some trust for automation by leaning on an external solver (Z3) that sits inside the trusted base.
     </p>
 
-    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {proofAssistants.map((t) => (
-        <article class="flex flex-col rounded-xl border border-brand-border bg-white p-5" style={`border-top: 3px solid ${t.accent}`}>
-          <div class="mb-3 flex items-center justify-between gap-2">
-            <h3 class="font-semibold text-brand-text">{t.name}</h3>
-            <span class="rounded-full px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider" style={`color:${t.accent}; background:${t.accent}1a`}>{t.trust}</span>
-          </div>
-          <dl class="space-y-2 text-sm">
-            <div><dt class="font-mono text-[11px] uppercase tracking-wider text-accent-emerald">foundation</dt><dd class="text-brand-body">{t.foundation}</dd></div>
-            <div><dt class="font-mono text-[11px] uppercase tracking-wider text-accent-emerald">get code out</dt><dd class="text-brand-body">{t.codeOut}</dd></div>
-            <div><dt class="font-mono text-[11px] uppercase tracking-wider text-accent-emerald">sweet spot</dt><dd class="text-brand-body">{t.sweet}</dd></div>
-            <div><dt class="font-mono text-[11px] uppercase tracking-wider text-accent-emerald">in the wild</dt><dd class="text-brand-body">{t.wild}</dd></div>
-          </dl>
-        </article>
-      ))}
+    <!-- Simple comparison table -->
+    <figure class="mb-12 overflow-x-auto rounded-xl border border-brand-border bg-white">
+      <table class="w-full border-collapse text-left text-xs sm:text-sm">
+        <thead>
+          <tr class="border-b border-brand-border bg-gray-50 font-mono text-[11px] uppercase tracking-wider text-brand-muted">
+            <th class="px-4 py-3">System</th>
+            <th class="px-4 py-3">Trust</th>
+            <th class="px-4 py-3">Foundation</th>
+            <th class="px-4 py-3">Code Out</th>
+            <th class="px-4 py-3">Sweet Spot &amp; In the Wild</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-brand-border/70">
+          {proofAssistants.map((t) => {
+            const isKernel = t.trust === "kernel-checked";
+            const badgeStyle = isKernel
+              ? "color:#047857; background:#ECFDF5; border:1px solid #A7F3D0"
+              : "color:#B45309; background:#FFFBEB; border:1px solid #FDE68A";
+            return (
+              <tr class="align-top">
+                <td class="px-4 py-3 font-semibold text-brand-text whitespace-nowrap" style={`border-left: 3px solid ${isKernel ? "#059669" : "#D97706"}`}>
+                  {t.name}
+                </td>
+                <td class="px-4 py-3 whitespace-nowrap">
+                  <span class="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider" style={badgeStyle}>{t.trust}</span>
+                </td>
+                <td class="px-4 py-3 text-brand-body">{t.foundation}</td>
+                <td class="px-4 py-3 text-brand-body">{t.codeOut}</td>
+                <td class="px-4 py-3 text-brand-body">
+                  <span>{t.sweet}</span>
+                  <span class="mt-1 block text-xs text-brand-muted">{t.wild}</span>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </figure>
+
+    <!-- Shared ecosystem diagram color key -->
+    <div class="mb-6 flex flex-wrap items-center gap-2 rounded-xl border border-brand-border bg-white px-4 py-3 text-xs">
+      <span class="mr-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-brand-muted">Diagram colors:</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-violet-300 bg-violet-50 px-2.5 py-0.5 font-mono text-[11px] text-violet-800"><span class="h-2 w-2 rounded-full bg-violet-600"></span>Specs, proofs &amp; meta-verification</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] text-emerald-800"><span class="h-2 w-2 rounded-full bg-emerald-600"></span>Trusted kernel &amp; assurance</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 font-mono text-[11px] text-blue-800"><span class="h-2 w-2 rounded-full bg-blue-600"></span>Elaborators &amp; compilers</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 font-mono text-[11px] text-amber-800"><span class="h-2 w-2 rounded-full bg-amber-600"></span>External language bridges / targets</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-red-300 bg-red-50 px-2.5 py-0.5 font-mono text-[11px] text-red-800"><span class="h-2 w-2 rounded-full bg-red-600"></span>Implicit / unverified TCB</span>
+      <span class="inline-flex items-center gap-1.5 rounded-full border border-gray-300 bg-gray-100 px-2.5 py-0.5 font-mono text-[11px] text-gray-700"><span class="h-2 w-2 rounded-full bg-gray-500"></span>Unverified step</span>
     </div>
+
+    <!-- ====== ROCQ ECOSYSTEM DIAGRAM ====== -->
+    <h3 class="mb-2 text-lg font-semibold text-brand-text">The Rocq (Coq) Ecosystem: Internal Workflow &amp; TCB</h3>
+    <p class="mb-4 text-sm text-brand-muted">
+      Full internal pipeline from <code class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text">.v</code> source through the untrusted elaborator, the OCaml kernel, <strong class="text-brand-text">MetaRocq</strong>, <strong class="text-brand-text">CertiRocq</strong>, and <strong class="text-brand-text">CompCert</strong>, showing where the Trusted Computing Base (TCB) sits (<code class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text">ocamlopt</code> and unverified extraction) and how verified compilation shrinks it. Click any repo name to open it.
+    </p>
+    <figure class="mb-12 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1160 660" class="h-auto w-full min-w-[960px]" role="img" aria-label="Large Rocq ecosystem architecture diagram showing internal components, logos, GitHub repos, TCB boundaries, and verified compilation">
+        <defs>
+          <marker id="rocq-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#52525B" />
+          </marker>
+          <marker id="rocq-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#2563EB" />
+          </marker>
+          <marker id="rocq-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#7C3AED" />
+          </marker>
+          <marker id="rocq-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#DC2626" />
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif">
+          <!-- Stage headers -->
+          <text x="128" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">1. AUTHORING &amp; BRIDGES</text>
+          <text x="400" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">2. FRONTEND (rocq c)</text>
+          <text x="676" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">3. TRUSTED KERNEL + META</text>
+          <text x="990" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">4. CODE GENERATION</text>
+
+          <!-- ===== STAGE 1: INPUTS ===== -->
+          <rect x="16" y="38" width="224" height="162" rx="11" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6" />
+          <image href="/logos/rocq.png" x="30" y="50" width="24" height="24" />
+          <text x="62" y="67" font-size="13.5" font-weight="700" fill="#5B21B6">Rocq Source (.v)</text>
+          <text x="30" y="90" font-size="10.5" fill="#6D28D9">Vernacular, Gallina, Ltac / Ltac2</text>
+          <a href="https://github.com/rocq-prover/rocq" target="_blank" rel="noopener">
+            <text x="30" y="110" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">rocq-prover/rocq</text>
+          </a>
+          <a href="https://github.com/math-comp/math-comp" target="_blank" rel="noopener">
+            <text x="30" y="127" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">math-comp/math-comp</text>
+          </a>
+          <a href="https://gitlab.mpi-sws.org/iris/iris" target="_blank" rel="noopener">
+            <text x="30" y="144" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">iris/iris (GitLab)</text>
+          </a>
+          <rect x="28" y="156" width="200" height="34" rx="6" fill="#FFFFFF" stroke="#C4B5FD" />
+          <text x="128" y="170" text-anchor="middle" font-size="9" font-weight="700" fill="#5B21B6">de Bruijn criterion (AI proofs):</text>
+          <text x="128" y="183" text-anchor="middle" font-size="8.5" fill="#6D28D9">Audit specs + Print Assumptions, not tactics</text>
+
+          <rect x="16" y="220" width="224" height="148" rx="11" fill="#FFFBEB" stroke="#D97706" stroke-width="1.6" />
+          <image href="/logos/rust.svg" x="30" y="232" width="22" height="22" />
+          <image href="/logos/cpp.svg" x="56" y="232" width="22" height="22" />
+          <text x="86" y="248" font-size="13" font-weight="700" fill="#92400E">Language Bridges</text>
+          <text x="30" y="270" font-size="10" fill="#B45309">Safe Rust MIR &amp; C Clight:</text>
+          <a href="https://github.com/AeneasVerif/aeneas" target="_blank" rel="noopener">
+            <text x="30" y="292" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">AeneasVerif/aeneas</text>
+          </a>
+          <a href="https://github.com/cryspen/hax" target="_blank" rel="noopener">
+            <text x="30" y="311" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">cryspen/hax</text>
+          </a>
+          <a href="https://github.com/PrincetonUniversity/VST" target="_blank" rel="noopener">
+            <text x="30" y="330" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">PrincetonUniversity/VST</text>
+          </a>
+          <text x="30" y="352" font-size="9" fill="#92400E">CompCert C semantics via Clight</text>
+
+          <!-- ===== STAGE 2: UNTRUSTED FRONTEND ===== -->
+          <rect x="278" y="38" width="244" height="278" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.6" />
+          <image href="/logos/rocq.png" x="292" y="48" width="22" height="22" />
+          <image href="/logos/ocaml.png" x="318" y="48" width="22" height="22" />
+          <text x="348" y="64" font-size="13" font-weight="700" fill="#1E40AF">Elaborator (rocq c)</text>
+          <a href="https://github.com/rocq-prover/rocq" target="_blank" rel="noopener">
+            <text x="400" y="83" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">rocq-prover/rocq</text>
+          </a>
+
+          <rect x="294" y="96" width="212" height="52" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="400" y="117" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Parser &amp; Notations</text>
+          <text x="400" y="135" text-anchor="middle" font-size="9.5" fill="#52525B">Custom syntax, scopes, grammars</text>
+
+          <line x1="400" y1="148" x2="400" y2="165" stroke="#2563EB" stroke-width="1.6" marker-end="url(#rocq-blue)" />
+
+          <rect x="294" y="169" width="212" height="60" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="400" y="190" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Pretyper &amp; Inference</text>
+          <text x="400" y="206" text-anchor="middle" font-size="9.5" fill="#52525B">Typeclasses, coercions,</text>
+          <text x="400" y="220" text-anchor="middle" font-size="9.5" fill="#52525B">canonical structures</text>
+
+          <line x1="400" y1="229" x2="400" y2="246" stroke="#2563EB" stroke-width="1.6" marker-end="url(#rocq-blue)" />
+
+          <rect x="294" y="250" width="212" height="52" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="400" y="271" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Proof Engine (Ltac / Ltac2)</text>
+          <text x="400" y="289" text-anchor="middle" font-size="9.5" fill="#52525B">Untrusted: builds raw CIC proof term</text>
+
+          <!-- IMPLICIT TCB: OCAML HOST COMPILER -->
+          <rect x="278" y="340" width="244" height="190" rx="11" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" />
+          <image href="/logos/ocaml.png" x="292" y="352" width="24" height="24" />
+          <text x="324" y="369" font-size="12.5" font-weight="700" fill="#991B1B">Host Compiler: ocamlopt</text>
+          <a href="https://github.com/ocaml/ocaml" target="_blank" rel="noopener">
+            <text x="400" y="388" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">ocaml/ocaml</text>
+          </a>
+          <rect x="292" y="398" width="216" height="120" rx="8" fill="#FFFFFF" stroke="#FCA5A5" />
+          <text x="400" y="417" text-anchor="middle" font-size="10" font-weight="700" fill="#B91C1C">Implicit TCB Dependency</text>
+          <text x="400" y="435" text-anchor="middle" font-size="9.5" fill="#7F1D1D">Rocq is NOT self-hosted: its kernel</text>
+          <text x="400" y="450" text-anchor="middle" font-size="9.5" fill="#7F1D1D">is OCaml compiled by ocamlopt.</text>
+          <text x="400" y="470" text-anchor="middle" font-size="9.5" fill="#7F1D1D">Soundness also depends on</text>
+          <text x="400" y="485" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991B1B">ocamlopt (also invoked by</text>
+          <text x="400" y="500" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991B1B">native_compute inside kernel!)</text>
+
+          <!-- Arrows stage 1 -> stage 2 -->
+          <line x1="240" y1="115" x2="290" y2="115" stroke="#52525B" stroke-width="1.6" marker-end="url(#rocq-arrow)" />
+          <path d="M240,285 C260,285 260,130 290,130" fill="none" stroke="#52525B" stroke-width="1.6" marker-end="url(#rocq-arrow)" />
+
+          <!-- ===== STAGE 3: TRUSTED KERNEL + METAROCQ ===== -->
+          <rect x="556" y="38" width="240" height="278" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="2" />
+          <image href="/logos/rocq.png" x="570" y="48" width="22" height="22" />
+          <image href="/logos/ocaml.png" x="596" y="48" width="22" height="22" />
+          <text x="626" y="64" font-size="13" font-weight="700" fill="#065F46">Rocq Kernel (OCaml)</text>
+          <a href="https://github.com/rocq-prover/rocq/tree/master/kernel" target="_blank" rel="noopener">
+            <text x="676" y="83" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">rocq-prover/rocq/kernel</text>
+          </a>
+
+          <rect x="570" y="96" width="212" height="44" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="676" y="115" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">CIC Typechecker</text>
+          <text x="676" y="131" text-anchor="middle" font-size="9" fill="#047857">Verifies every proof term</text>
+
+          <rect x="570" y="148" width="212" height="44" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="676" y="167" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">Positivity &amp; Guard Checker</text>
+          <text x="676" y="183" text-anchor="middle" font-size="9" fill="#047857">Inductives &amp; structural termination</text>
+
+          <rect x="570" y="200" width="212" height="48" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="676" y="219" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">Universes &amp; Reduction</text>
+          <text x="676" y="235" text-anchor="middle" font-size="9" fill="#DC2626">vm_compute / native_compute (OCaml!)</text>
+
+          <rect x="570" y="256" width="212" height="46" rx="7" fill="#D1FAE5" stroke="#059669" />
+          <text x="676" y="276" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">Compiled .vo artifact</text>
+          <text x="676" y="292" text-anchor="middle" font-size="9" fill="#047857">Machine-checked theorems &amp; terms</text>
+
+          <!-- Arrow stage 2 -> stage 3 -->
+          <line x1="506" y1="276" x2="554" y2="176" stroke="#52525B" stroke-width="1.8" marker-end="url(#rocq-arrow)" />
+
+          <!-- Red arrow: ocamlopt compiles Rocq Kernel -->
+          <path d="M522,388 C544,388 544,230 568,230" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#rocq-red)" />
+
+          <!-- MetaRocq (bottom under Kernel) -->
+          <rect x="556" y="346" width="240" height="184" rx="11" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.8" />
+          <image href="/logos/metarocq.png" x="570" y="358" width="22" height="22" />
+          <text x="600" y="374" font-size="13" font-weight="700" fill="#5B21B6">MetaRocq</text>
+          <a href="https://github.com/MetaRocq/metarocq" target="_blank" rel="noopener">
+            <text x="676" y="393" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">MetaRocq/metarocq</text>
+          </a>
+          <text x="676" y="409" text-anchor="middle" font-size="9.5" fill="#4C1D95">Written: Rocq (Gallina) + OCaml tooling</text>
+          <text x="676" y="422" text-anchor="middle" font-size="9.5" fill="#4C1D95">Build: Extract checker &amp; erasure to OCaml,</text>
+          <text x="676" y="435" text-anchor="middle" font-size="9.5" fill="#4C1D95">then compile as Rocq plugins</text>
+          <rect x="570" y="443" width="212" height="34" rx="7" fill="#FFFFFF" stroke="#A78BFA" />
+          <text x="676" y="457" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5B21B6">PCUIC + SafeChecker</text>
+          <text x="676" y="470" text-anchor="middle" font-size="9.5" fill="#4C1D95">Verified checker for Rocq's type theory</text>
+          <rect x="570" y="484" width="212" height="35" rx="7" fill="#FFFFFF" stroke="#A78BFA" />
+          <text x="676" y="499" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5B21B6">Verified Proof Erasure</text>
+          <text x="676" y="512" text-anchor="middle" font-size="9.5" fill="#4C1D95">Drops Prop &amp; types → λ□ AST</text>
+
+          <!-- MetaRocq models the kernel's type theory -->
+          <line x1="676" y1="346" x2="676" y2="320" stroke="#7C3AED" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#rocq-purple)" />
+          <text x="738" y="336" text-anchor="middle" font-size="9" font-weight="600" fill="#6D28D9">models kernel</text>
+
+          <!-- ===== STAGE 4: CODE GENERATION PATHS ===== -->
+          <!-- Path A: Standard Extraction (UNVERIFIED TCB) -->
+          <rect x="836" y="38" width="308" height="122" rx="10" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="5 3" />
+          <image href="/logos/rocq.png" x="850" y="48" width="22" height="22" />
+          <image href="/logos/ocaml.png" x="876" y="48" width="22" height="22" />
+          <text x="906" y="64" font-size="12" font-weight="700" fill="#991B1B">Path A: Standard Extraction</text>
+          <a href="https://github.com/rocq-prover/rocq/tree/master/plugins/extraction" target="_blank" rel="noopener">
+            <text x="990" y="83" text-anchor="middle" font-size="9" font-family="monospace" fill="#2563EB" text-decoration="underline">rocq-prover/rocq/plugins/extraction</text>
+          </a>
+          <text x="990" y="102" text-anchor="middle" font-size="10" fill="#52525B">Rocq → OCaml / Haskell (ocamlopt / ghc)</text>
+          <rect x="850" y="112" width="280" height="38" rx="6" fill="#FFFFFF" stroke="#FCA5A5" />
+          <text x="990" y="128" text-anchor="middle" font-size="9" font-weight="700" fill="#B91C1C">Proofs do not verify the extractor</text>
+          <text x="990" y="142" text-anchor="middle" font-size="8.5" fill="#7F1D1D">A bug in extraction can change the program's behavior</text>
+
+          <!-- Path B: Fiat-Crypto -->
+          <rect x="836" y="174" width="308" height="72" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5" />
+          <image href="/logos/rocq.png" x="850" y="183" width="20" height="20" />
+          <text x="878" y="198" font-size="12" font-weight="700" fill="#1E40AF">Path B: Fiat-Crypto (synthesis)</text>
+          <a href="https://github.com/mit-plv/fiat-crypto" target="_blank" rel="noopener">
+            <text x="990" y="216" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">mit-plv/fiat-crypto</text>
+          </a>
+          <text x="990" y="234" text-anchor="middle" font-size="9.5" fill="#1D4ED8">Partial eval → C / Rust / Go / Zig crypto</text>
+
+          <!-- Path C: CertiRocq -> CompCert -->
+          <rect x="836" y="262" width="308" height="280" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="2" />
+          <text x="990" y="284" text-anchor="middle" font-size="12" font-weight="700" fill="#1E40AF">Path C: End-to-End Verified Compiler</text>
+
+          <rect x="852" y="296" width="276" height="84" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" />
+          <image href="/logos/certirocq.png" x="862" y="305" width="20" height="20" />
+          <image href="/logos/metarocq.png" x="886" y="305" width="20" height="20" />
+          <text x="914" y="320" font-size="11" font-weight="700" fill="#1E40AF">CertiRocq (Rocq → C/Wasm)</text>
+          <a href="https://github.com/CertiRocq/certirocq" target="_blank" rel="noopener">
+            <text x="990" y="338" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">CertiRocq/certirocq</text>
+          </a>
+          <text x="990" y="356" text-anchor="middle" font-size="9.5" fill="#1D4ED8">λ□ → λANF → Closure Conv → λC → Clight</text>
+          <text x="990" y="371" text-anchor="middle" font-size="9" fill="#52525B">Input program skips standard extraction (+ verified GC)</text>
+
+          <line x1="990" y1="380" x2="990" y2="397" stroke="#2563EB" stroke-width="1.8" marker-end="url(#rocq-blue)" />
+
+          <rect x="852" y="401" width="276" height="88" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" />
+          <image href="/logos/compcert.png" x="862" y="410" width="20" height="20" />
+          <text x="890" y="425" font-size="11" font-weight="700" fill="#1E40AF">CompCert (verified C → Asm)</text>
+          <a href="https://github.com/AbsInt/CompCert" target="_blank" rel="noopener">
+            <text x="990" y="443" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">AbsInt/CompCert</text>
+          </a>
+          <text x="990" y="457" text-anchor="middle" font-size="9" fill="#1D4ED8">Clight → Cminor → RTL → Mach → Asm</text>
+          <text x="990" y="470" text-anchor="middle" font-size="9.5" fill="#52525B">Written: Rocq (Gallina) + OCaml tooling</text>
+          <text x="990" y="483" text-anchor="middle" font-size="9.5" fill="#52525B">Own build: Rocq extraction → OCaml → ccomp</text>
+
+          <rect x="852" y="498" width="276" height="32" rx="7" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5" />
+          <text x="990" y="519" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400E">Verified x86 / ARM / RISC-V Binary</text>
+
+          <!-- Arrows stage 3 -> stage 4 -->
+          <path d="M782,279 C810,279 810,98 832,98" fill="none" stroke="#DC2626" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#rocq-red)" />
+          <path d="M782,279 C812,279 812,210 832,210" fill="none" stroke="#2563EB" stroke-width="1.5" marker-end="url(#rocq-blue)" />
+          <path d="M796,501 C822,501 822,338 848,338" fill="none" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#rocq-purple)" />
+
+          <!-- ===== BOTTOM ASSURANCE STRIP ===== -->
+          <rect x="16" y="556" width="1128" height="88" rx="11" fill="#ECFDF5" stroke="#059669" stroke-width="1.8" />
+          <text x="34" y="580" font-size="12" font-weight="700" fill="#065F46">Assurance &amp; TCB Minimization (Rocq):</text>
+          <text x="34" y="601" font-size="10.5" fill="#047857">1. Reproducible &amp; Bootstrappable Builds: rebuild ocamlopt with independent toolchains (ocamlc bytecode vs ocamlopt, GNU Guix full-source bootstrap from 357-byte hex0).</text>
+          <text x="34" y="620" font-size="10.5" fill="#047857">2. Independent Checkers &amp; Verified Compilation: replay proofs with MetaRocq SafeChecker or Dedukti/Lambdapi; use CertiRocq + CompCert to compile the input program.</text>
+          <text x="34" y="636" font-size="10" fill="#065F46">3. Axiom &amp; Spec Audit: always run Print Assumptions to catch admitted lemmas or custom axioms (even in 10k-line LLM proofs).</text>
+        </g>
+      </svg>
+    </figure>
+
+    <!-- ====== LEAN 4 ECOSYSTEM DIAGRAM ====== -->
+    <h3 class="mb-2 text-lg font-semibold text-brand-text">The Lean 4 Ecosystem: Internal Workflow &amp; TCB</h3>
+    <p class="mb-4 text-sm text-brand-muted">
+      Using the same color key: Lean 4's frontend and compiler are self-hosted in Lean 4, while its trusted kernel is <strong class="text-brand-text">C++</strong>. Multi-language external checkers (<code class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text">nanoda</code>, <code class="whitespace-nowrap rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] text-brand-text">con-ron</code> in Rust) independently validate proof terms outside C++, while the built-in C compiler remains an unverified codegen step.
+    </p>
+    <figure class="overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
+      <svg viewBox="0 0 1160 680" class="h-auto w-full min-w-[960px]" role="img" aria-label="Large Lean 4 ecosystem architecture diagram showing internal components, logos, GitHub repos, TCB boundaries, and multi-language external checkers">
+        <defs>
+          <marker id="lean-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#52525B" />
+          </marker>
+          <marker id="lean-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#2563EB" />
+          </marker>
+          <marker id="lean-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#7C3AED" />
+          </marker>
+          <marker id="lean-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M0,0 L10,5 L0,10 z" fill="#DC2626" />
+          </marker>
+        </defs>
+        <g font-family="Inter, sans-serif">
+          <!-- Stage headers -->
+          <text x="132" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">1. INPUTS &amp; BRIDGES</text>
+          <text x="404" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">2. FRONTEND (IN LEAN 4)</text>
+          <text x="680" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">3. KERNEL &amp; CHECKERS</text>
+          <text x="990" y="22" text-anchor="middle" font-size="11" font-weight="700" letter-spacing="0.06em" fill="#64748B">4. BUILT-IN COMPILER</text>
+
+          <!-- ===== STAGE 1: INPUTS ===== -->
+          <rect x="16" y="38" width="232" height="132" rx="11" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6" />
+          <image href="/logos/lean4.svg" x="26" y="51" width="44" height="17" />
+          <text x="76" y="65" font-size="13" font-weight="700" fill="#5B21B6">Source (.lean)</text>
+          <text x="30" y="88" font-size="10" fill="#6D28D9">Pure FP + specs + simp/omega/grind</text>
+          <a href="https://github.com/leanprover/lean4" target="_blank" rel="noopener">
+            <text x="30" y="106" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/lean4</text>
+          </a>
+          <rect x="28" y="118" width="208" height="42" rx="6" fill="#FFFFFF" stroke="#C4B5FD" />
+          <text x="132" y="133" text-anchor="middle" font-size="9" font-weight="700" fill="#5B21B6">Audit #print axioms:</text>
+          <text x="132" y="148" text-anchor="middle" font-size="8.5" fill="#DC2626">Flag sorry, Lean.trustCompiler, implemented_by</text>
+
+          <rect x="16" y="186" width="232" height="120" rx="11" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.6" />
+          <image href="/logos/lean4.svg" x="26" y="199" width="42" height="16" />
+          <text x="74" y="212" font-size="12" font-weight="700" fill="#5B21B6">Mathlib4 &amp; AI Provers</text>
+          <a href="https://github.com/leanprover-community/mathlib4" target="_blank" rel="noopener">
+            <text x="30" y="234" font-size="9" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover-community/mathlib4</text>
+          </a>
+          <a href="https://github.com/leanprover-community/batteries" target="_blank" rel="noopener">
+            <text x="30" y="252" font-size="9" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover-community/batteries</text>
+          </a>
+          <text x="30" y="274" font-size="9.5" fill="#6D28D9">AI provers: Aristotle, Aleph</text>
+          <text x="30" y="292" font-size="8.5" fill="#DC2626">Note: LLMs can hit rare kernel soundness bugs</text>
+
+          <rect x="16" y="322" width="232" height="162" rx="11" fill="#FFFBEB" stroke="#D97706" stroke-width="1.6" />
+          <image href="/logos/rust.svg" x="30" y="334" width="22" height="22" />
+          <image href="/logos/google.svg" x="56" y="334" width="22" height="22" />
+          <image href="/logos/nvidia.svg" x="82" y="334" width="22" height="22" />
+          <text x="112" y="350" font-size="12.5" font-weight="700" fill="#92400E">Rust → Lean 4</text>
+          <a href="https://github.com/AeneasVerif/aeneas" target="_blank" rel="noopener">
+            <text x="30" y="376" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">AeneasVerif/aeneas</text>
+          </a>
+          <text x="165" y="376" font-size="9" fill="#92400E">(safe Rust)</text>
+          <a href="https://github.com/cryspen/hax" target="_blank" rel="noopener">
+            <text x="30" y="398" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">cryspen/hax</text>
+          </a>
+          <text x="165" y="398" font-size="9" fill="#92400E">(inline specs)</text>
+          <a href="https://github.com/google/anneal" target="_blank" rel="noopener">
+            <text x="30" y="420" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">google/anneal</text>
+          </a>
+          <text x="165" y="420" font-size="9" fill="#92400E">(unsafe MIR)</text>
+          <a href="https://github.com/NVIDIA/cuda-rust" target="_blank" rel="noopener">
+            <text x="30" y="442" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">NVIDIA/cuda-rust</text>
+          </a>
+          <text x="165" y="442" font-size="9" fill="#92400E">(GPU MIR)</text>
+          <text x="30" y="468" font-size="9" fill="#B45309">All rely on Lean's small kernel for soundness</text>
+
+          <!-- ===== STAGE 2: SELF-HOSTED FRONTEND ===== -->
+          <rect x="282" y="38" width="244" height="312" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.6" />
+          <image href="/logos/lean4.svg" x="294" y="51" width="42" height="16" />
+          <text x="342" y="64" font-size="12.5" font-weight="700" fill="#1E40AF">Frontend (in Lean 4)</text>
+          <a href="https://github.com/leanprover/lean4/tree/master/src/Lean" target="_blank" rel="noopener">
+            <text x="404" y="83" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/lean4/src/Lean</text>
+          </a>
+
+          <rect x="298" y="96" width="212" height="52" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="404" y="117" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Parser &amp; Macros</text>
+          <text x="404" y="135" text-anchor="middle" font-size="9.5" fill="#52525B">syntax, macro_rules, hygiene</text>
+
+          <line x1="404" y1="148" x2="404" y2="165" stroke="#2563EB" stroke-width="1.6" marker-end="url(#lean-blue)" />
+
+          <rect x="298" y="169" width="212" height="62" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="404" y="190" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Elaborator (ElabM / MetaM)</text>
+          <text x="404" y="206" text-anchor="middle" font-size="9.5" fill="#52525B">Unification, tabled typeclasses,</text>
+          <text x="404" y="220" text-anchor="middle" font-size="9.5" fill="#52525B">coercions, TacticM scripts</text>
+
+          <line x1="404" y1="231" x2="404" y2="248" stroke="#2563EB" stroke-width="1.6" marker-end="url(#lean-blue)" />
+
+          <rect x="298" y="252" width="212" height="60" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.3" />
+          <text x="404" y="272" text-anchor="middle" font-size="11.5" font-weight="700" fill="#18181B">Equation Compiler</text>
+          <text x="404" y="288" text-anchor="middle" font-size="9.5" fill="#52525B">Compiles match &amp; recursion to</text>
+          <text x="404" y="302" text-anchor="middle" font-size="9.5" fill="#52525B">WellFounded.fix / recursors</text>
+
+          <text x="404" y="335" text-anchor="middle" font-size="9.5" font-weight="600" fill="#1D4ED8">Untrusted: emits kernel Expr terms</text>
+
+          <!-- IMPLICIT TCB: C++ HOST COMPILER -->
+          <rect x="282" y="370" width="244" height="176" rx="11" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" />
+          <image href="/logos/cpp.svg" x="296" y="382" width="24" height="24" />
+          <text x="328" y="399" font-size="12.5" font-weight="700" fill="#991B1B">Host Compiler: clang / gcc</text>
+          <rect x="296" y="416" width="216" height="116" rx="8" fill="#FFFFFF" stroke="#FCA5A5" />
+          <text x="404" y="435" text-anchor="middle" font-size="10" font-weight="700" fill="#B91C1C">Implicit TCB Dependency</text>
+          <text x="404" y="454" text-anchor="middle" font-size="9.5" fill="#7F1D1D">Lean's kernel is C++, NOT Lean!</text>
+          <text x="404" y="472" text-anchor="middle" font-size="9.5" fill="#7F1D1D">The compiled kernel binary trusts</text>
+          <text x="404" y="488" text-anchor="middle" font-size="9.5" font-weight="700" fill="#991B1B">clang / gcc &amp; C++ runtime</text>
+          <text x="404" y="508" text-anchor="middle" font-size="9" fill="#047857">(Mitigated by Rust external checkers)</text>
+
+          <!-- Arrows stage 1 -> stage 2 -->
+          <line x1="248" y1="106" x2="294" y2="106" stroke="#52525B" stroke-width="1.6" marker-end="url(#lean-arrow)" />
+          <path d="M248,244 C266,244 266,120 294,120" fill="none" stroke="#52525B" stroke-width="1.6" marker-end="url(#lean-arrow)" />
+          <path d="M248,400 C268,400 268,136 294,136" fill="none" stroke="#52525B" stroke-width="1.6" marker-end="url(#lean-arrow)" />
+
+          <!-- ===== STAGE 3: TRUSTED KERNEL + EXTERNAL CHECKERS ===== -->
+          <rect x="560" y="38" width="240" height="284" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="2" />
+          <image href="/logos/lean4.svg" x="570" y="51" width="40" height="15" />
+          <image href="/logos/cpp.svg" x="614" y="48" width="20" height="20" />
+          <text x="640" y="64" font-size="12.5" font-weight="700" fill="#065F46">Kernel (C++)</text>
+          <a href="https://github.com/leanprover/lean4/tree/master/src/kernel" target="_blank" rel="noopener">
+            <text x="680" y="83" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/lean4/src/kernel</text>
+          </a>
+
+          <rect x="574" y="96" width="212" height="44" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="680" y="115" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">CIC Typechecker</text>
+          <text x="680" y="131" text-anchor="middle" font-size="9" fill="#047857">Checks all elaborated Expr terms</text>
+
+          <rect x="574" y="148" width="212" height="44" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="680" y="167" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">DefEq &amp; WHNF Reducer</text>
+          <text x="680" y="183" text-anchor="middle" font-size="9" fill="#047857">Definitional equality check</text>
+
+          <rect x="574" y="200" width="212" height="44" rx="7" fill="#FFFFFF" stroke="#10B981" />
+          <text x="680" y="219" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">Inductives &amp; Universes</text>
+          <text x="680" y="235" text-anchor="middle" font-size="9" fill="#047857">Positivity + Sort u hierarchy</text>
+
+          <rect x="574" y="256" width="212" height="50" rx="7" fill="#D1FAE5" stroke="#059669" />
+          <text x="680" y="277" text-anchor="middle" font-size="11" font-weight="700" fill="#065F46">Compiled .olean module</text>
+          <text x="680" y="294" text-anchor="middle" font-size="9" fill="#047857">Exportable proof certificates</text>
+
+          <!-- Arrow stage 2 -> stage 3 -->
+          <line x1="510" y1="282" x2="558" y2="178" stroke="#52525B" stroke-width="1.8" marker-end="url(#lean-arrow)" />
+
+          <!-- Red arrow: clang/gcc compiles C++ Kernel -->
+          <path d="M526,412 C546,412 546,225 572,225" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#lean-red)" />
+
+          <!-- Multi-language External Checkers (EMERALD DEFENSE!) -->
+          <rect x="560" y="352" width="240" height="194" rx="11" fill="#ECFDF5" stroke="#059669" stroke-width="1.8" />
+          <image href="/logos/rust.svg" x="570" y="363" width="20" height="20" />
+          <image href="/logos/lean4.svg" x="594" y="366" width="38" height="15" />
+          <text x="638" y="379" font-size="12" font-weight="700" fill="#065F46">External Checkers</text>
+          <a href="https://github.com/leanprover/lean4checker" target="_blank" rel="noopener">
+            <text x="680" y="402" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/lean4checker</text>
+          </a>
+          <a href="https://github.com/ammkrn/nanoda_lib" target="_blank" rel="noopener">
+            <text x="680" y="422" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">ammkrn/nanoda_lib</text>
+          </a>
+          <text x="680" y="436" text-anchor="middle" font-size="8.5" fill="#047857">(Rust, runs daily in mathlib4 CI!)</text>
+          <a href="https://github.com/leanprover/con-ron" target="_blank" rel="noopener">
+            <text x="680" y="456" text-anchor="middle" font-size="9.5" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/con-ron</text>
+          </a>
+          <text x="680" y="470" text-anchor="middle" font-size="8.5" fill="#047857">(Rust, proved vs con-leche)</text>
+          <rect x="572" y="482" width="216" height="52" rx="7" fill="#FFFFFF" stroke="#6EE7B7" />
+          <text x="680" y="499" text-anchor="middle" font-size="9.5" font-weight="700" fill="#065F46">Multi-language assurance:</text>
+          <text x="680" y="514" text-anchor="middle" font-size="8.5" fill="#047857">Cross-checks proofs across</text>
+          <text x="680" y="527" text-anchor="middle" font-size="8.5" fill="#047857">C++, Lean, and Rust kernels</text>
+
+          <line x1="680" y1="322" x2="680" y2="348" stroke="#7C3AED" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#lean-purple)" />
+
+          <!-- ===== STAGE 4: BUILT-IN SELF-HOSTED COMPILER ===== -->
+          <rect x="836" y="38" width="308" height="508" rx="12" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.8" />
+          <image href="/logos/lean4.svg" x="848" y="51" width="40" height="15" />
+          <image href="/logos/cpp.svg" x="892" y="48" width="20" height="20" />
+          <text x="918" y="64" font-size="12.5" font-weight="700" fill="#1E40AF">Built-in Compiler</text>
+          <a href="https://github.com/leanprover/lean4/tree/master/src/Lean/Compiler" target="_blank" rel="noopener">
+            <text x="990" y="83" text-anchor="middle" font-size="9" font-family="monospace" fill="#2563EB" text-decoration="underline">leanprover/lean4/src/Lean/Compiler</text>
+          </a>
+
+          <rect x="852" y="96" width="276" height="60" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" />
+          <text x="990" y="116" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E40AF">1. LCNF &amp; Proof Erasure</text>
+          <text x="990" y="132" text-anchor="middle" font-size="9.5" fill="#52525B">Drops Prop &amp; types, specialization,</text>
+          <text x="990" y="146" text-anchor="middle" font-size="9.5" fill="#52525B">inlining, tailrec → C while loops</text>
+
+          <line x1="990" y1="156" x2="990" y2="173" stroke="#2563EB" stroke-width="1.6" marker-end="url(#lean-blue)" />
+
+          <rect x="852" y="177" width="276" height="62" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" />
+          <text x="990" y="197" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E40AF">2. IR + Perceus RC / FBIP</text>
+          <text x="990" y="213" text-anchor="middle" font-size="9.5" fill="#52525B">Inserts inc/dec refcounts, reset/reuse</text>
+          <text x="990" y="227" text-anchor="middle" font-size="9.5" fill="#52525B">(isShared → mutate in place if rc == 1)</text>
+
+          <line x1="990" y1="239" x2="990" y2="256" stroke="#2563EB" stroke-width="1.6" marker-end="url(#lean-blue)" />
+
+          <rect x="852" y="260" width="276" height="50" rx="8" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.4" />
+          <text x="990" y="280" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1E40AF">3. C Codegen (.c) + Runtime</text>
+          <text x="990" y="297" text-anchor="middle" font-size="9.5" fill="#52525B">Links libleanshared (no tracing GC)</text>
+
+          <line x1="990" y1="310" x2="990" y2="327" stroke="#2563EB" stroke-width="1.6" marker-end="url(#lean-blue)" />
+
+          <rect x="852" y="331" width="276" height="46" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5" />
+          <text x="990" y="350" text-anchor="middle" font-size="11" font-weight="700" fill="#92400E">Native Binary (clang / gcc)</text>
+          <text x="990" y="366" text-anchor="middle" font-size="9.5" fill="#B45309">Lean 4 compiles itself through this path</text>
+
+          <rect x="852" y="388" width="276" height="42" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.3" stroke-dasharray="4 2" />
+          <text x="990" y="406" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400E">Bytecode Interpreter (LSP)</text>
+          <text x="990" y="421" text-anchor="middle" font-size="9" fill="#B45309">Runs #eval, tactics &amp; macros live</text>
+
+          <!-- UNVERIFIED TCB GAP: SELF-HOSTED COMPILER -->
+          <rect x="852" y="444" width="276" height="88" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" />
+          <text x="990" y="463" text-anchor="middle" font-size="10" font-weight="700" fill="#B91C1C">Unverified Codegen Boundary:</text>
+          <text x="990" y="480" text-anchor="middle" font-size="9" fill="#7F1D1D">Lean's compiler is self-hosted &amp; unverified.</text>
+          <text x="990" y="496" text-anchor="middle" font-size="9" fill="#7F1D1D">Codegen bugs affect compiled binaries</text>
+          <text x="990" y="512" text-anchor="middle" font-size="9" font-weight="700" fill="#991B1B">outside the scope of external proof checkers</text>
+
+          <!-- Arrow stage 3 -> stage 4 -->
+          <path d="M786,281 C814,281 814,126 848,126" fill="none" stroke="#2563EB" stroke-width="1.8" marker-end="url(#lean-blue)" />
+
+          <!-- ===== BOTTOM ASSURANCE STRIP ===== -->
+          <rect x="16" y="572" width="1128" height="90" rx="11" fill="#ECFDF5" stroke="#059669" stroke-width="1.8" />
+          <text x="34" y="596" font-size="12" font-weight="700" fill="#065F46">Assurance &amp; TCB Minimization (Lean 4):</text>
+          <text x="34" y="617" font-size="10.5" fill="#047857">1. Multi-Language External Checkers: replay .olean terms through nanoda_lib &amp; con-ron (Rust) + lean4checker to validate proofs independently of C++.</text>
+          <text x="34" y="636" font-size="10.5" fill="#047857">2. Independent Builds &amp; Bootstrapping: rebuild Lean's C++ kernel with both clang &amp; gcc (and Guix hex0 full-source bootstrap); rebuild Rust checkers via mrustc.</text>
+          <text x="34" y="653" font-size="10" fill="#065F46">3. Compiler &amp; Axiom Discipline: enforce #print axioms allowlists (ban Lean.trustCompiler) and audit compiled binaries when codegen itself is unverified.</text>
+        </g>
+      </svg>
+    </figure>
   </section>
 
   <!-- ====== CRYPTOGRAPHIC VERIFICATION ====== -->
