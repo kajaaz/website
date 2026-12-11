@@ -302,19 +302,35 @@ partial def loop (n : Nat) : False := loop n`,
     "Lean 4 & verification",
   ];
 
+  function shuffleAll(): Question[] {
+    return QUESTIONS.map((item) => {
+      const order = item.options.map((_, i) => i);
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+      return {
+        ...item,
+        options: order.map((idx) => item.options[idx]),
+        correct: order.indexOf(item.correct),
+      };
+    });
+  }
+
   let screen: "start" | "quiz" | "result" = $state("start");
+  let quizQuestions: Question[] = $state(QUESTIONS);
   let current = $state(0);
   let answers: (number | null)[] = $state(Array(QUESTIONS.length).fill(null));
   let hintOpen = $state(false);
   let rootEl: HTMLDivElement | undefined = $state();
 
-  const q = $derived(QUESTIONS[current]);
+  const q = $derived(quizQuestions[current]);
   const chosen = $derived(answers[current]);
   const locked = $derived(chosen !== null);
   const answeredCount = $derived(answers.filter((a) => a !== null).length);
   const score = $derived(
     answers.reduce<number>(
-      (n, a, i) => n + (a === QUESTIONS[i].correct ? 1 : 0),
+      (n, a, i) => n + (a === quizQuestions[i].correct ? 1 : 0),
       0,
     ),
   );
@@ -323,10 +339,10 @@ partial def loop (n : Nat) : False := loop n`,
       ? 0
       : screen === "result"
         ? 100
-        : (answeredCount / QUESTIONS.length) * 100,
+        : (answeredCount / quizQuestions.length) * 100,
   );
   const resultMsg = $derived(
-    score === QUESTIONS.length
+    score === quizQuestions.length
       ? "Every proof checked out with 0 sorryAx. You can safely argue about HKTs and Perceus in any PL Slack."
       : score >= 10
         ? "Strong grasp of both worlds. Review the missed memos below to close the last gaps."
@@ -347,6 +363,10 @@ partial def loop (n : Nat) : False := loop n`,
   }
 
   function start() {
+    quizQuestions = shuffleAll();
+    answers = Array(QUESTIONS.length).fill(null) as (number | null)[];
+    current = 0;
+    hintOpen = false;
     screen = "quiz";
     focusRoot();
   }
@@ -363,12 +383,13 @@ partial def loop (n : Nat) : False := loop n`,
     if (current > 0) goTo(current - 1);
   }
   function next() {
-    if (current === QUESTIONS.length - 1) {
+    if (current === quizQuestions.length - 1) {
       screen = "result";
       focusRoot();
     } else goTo(current + 1);
   }
   function restart() {
+    quizQuestions = shuffleAll();
     answers = Array(QUESTIONS.length).fill(null) as (number | null)[];
     current = 0;
     hintOpen = false;
@@ -407,7 +428,7 @@ partial def loop (n : Nat) : False := loop n`,
     let c = base;
     if (answers[i] !== null)
       c +=
-        answers[i] === QUESTIONS[i].correct
+        answers[i] === quizQuestions[i].correct
           ? " border-accent-green text-accent-green"
           : " border-[#DC2626] text-[#DC2626]";
     else c += " border-brand-border text-brand-muted hover:border-[#7C3AED] hover:text-brand-text";
@@ -417,11 +438,11 @@ partial def loop (n : Nat) : False := loop n`,
   }
   function reviewMark(i: number): string {
     if (answers[i] === null) return "-";
-    return answers[i] === QUESTIONS[i].correct ? "\u2713" : "\u2717";
+    return answers[i] === quizQuestions[i].correct ? "\u2713" : "\u2717";
   }
   function reviewMarkClass(i: number): string {
     if (answers[i] === null) return "font-mono text-brand-muted";
-    return answers[i] === QUESTIONS[i].correct
+    return answers[i] === quizQuestions[i].correct
       ? "font-mono text-accent-green"
       : "font-mono text-[#DC2626]";
   }

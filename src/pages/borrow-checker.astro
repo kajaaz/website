@@ -289,6 +289,56 @@ const versus: [string, string, string, string][] = [
 ];
 
 type Verdict = "ok" | "err" | "bug";
+const patterns: { name: string; programs: string; what: string; v: [Verdict, Verdict, Verdict]; code: string; nll: string; polonius: string }[] = [
+  {
+    name: "Problem case #3",
+    programs: "programs A–C",
+    what: "Return a borrow on one path, borrow the same value again on another",
+    v: ["err", "ok", "ok"],
+    code: `fn first_zero_or_push(v: &mut Vec<i32>) -> &mut i32 {
+    if let Some(x) = v.iter_mut().find(|x| **x == 0) {
+        return x; // path 1: the borrow of v is returned
+    }
+    v.push(0);    // path 2: nothing holds that borrow
+    v.last_mut().unwrap()
+}`,
+    nll: "Returning `x` makes the borrow last for the caller's lifetime, and NLL applies that on every path, so `v.push(0)` is E0499.",
+    polonius: "Both versions see that nothing holds the borrow on path 2. The `get_default` figure above has the same shape.",
+  },
+  {
+    name: "Lending iterators",
+    programs: "program D",
+    what: "Return an item that borrows the iterator, from inside a loop that calls `next()` again",
+    v: ["err", "ok", "ok"],
+    code: `// Filter over a lending iterator: each item borrows self.iter
+fn next(&mut self) -> Option<I::Item<'_>> {
+    while let Some(item) = self.iter.next() {
+        if (self.predicate)(&item) {
+            return Some(item); // path 1: the item is returned
+        }
+        // path 2: the item is discarded, the loop calls next() again
+    }
+    None
+}`,
+    nll: "Same cause as problem case #3, inside a loop: NLL keeps the returned item's borrow alive on every path, so the next call reports that `self.iter` \"was mutably borrowed here in the previous iteration of the loop\" (E0499).",
+    polonius: "Both versions see that a discarded item no longer borrows `self.iter` when the loop calls `next()` again.",
+  },
+  {
+    name: "Linked-list cursor",
+    programs: "programs E–G",
+    what: "Move a `&mut` cursor down a list in a loop, then use it after the loop",
+    v: ["err", "err", "ok"],
+    code: `fn last_mut(mut node: &mut Node) -> &mut Node {
+    while let Some(next) = &mut node.next {
+        node = next; // move the cursor one node down
+    }
+    node // the last test found None: nothing holds its borrow
+}`,
+    nll: "When the test finds `Some`, the borrow is stored in `node`, which goes back to the caller, so NLL makes it last for the caller's lifetime on every path, including the exit (E0499 at the final `node`).",
+    polonius: "Alpha's approximation of where the borrow is live is not precise enough for this loop, so it rejects it too; the Rust Blog uses program G as its example. Legacy Datalog Polonius accepts all three programs.",
+  },
+];
+const patternCards = await Promise.all(patterns.map(async (p) => ({ ...p, html: await highlightCode("rust", p.code) })));
 const results: { group: string; cases: { name: string; what: string; v: [Verdict, Verdict, Verdict] }[] }[] = [
   {
     group: "Real bugs: every checker must reject them",
@@ -723,29 +773,68 @@ const tryCmdHtml = await highlightCode("bash", tryCmd);
       <table class="w-full min-w-[820px] text-[13px]">
         <thead>
           <tr class="border-b border-gray-200 bg-gray-50/80">
-            <th class="w-40 px-3 py-2.5 text-left font-semibold text-brand-text"></th>
+            <th class="w-60 px-3 py-2.5 text-left font-semibold text-brand-text"></th>
             <th class="px-3 py-2.5 text-left font-semibold text-brand-text">NLL <span class="font-normal text-brand-muted">(stable)</span></th>
             <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Polonius Alpha <span class="font-normal text-brand-muted">(nightly default)</span></th>
             <th class="px-3 py-2.5 text-left font-semibold text-brand-text">Datalog Polonius <span class="font-normal text-brand-muted">(legacy)</span></th>
           </tr>
         </thead>
         <tbody>
-          {versus.map(([aspect, ...cells], i) => (
-            <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
-              <td class="px-3 py-2.5 align-top font-medium text-brand-text">{segs(aspect).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}</td>
-              {cells.map((c) => (
-                <td class:list={["px-3 py-2.5 align-top", c === "Accepted" ? "font-semibold text-emerald-700" : c === "Rejected" ? "font-semibold text-red-700" : "text-brand-body"]}>
-                  {segs(c).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+          {versus.map(([aspect, ...cells], i) => {
+            const pat = patterns.find((p) => p.name === aspect);
+            return (
+              <tr class:list={["border-b border-gray-100 last:border-0", i % 2 === 1 && "bg-gray-50/40"]}>
+                <td class="px-3 py-2.5 align-top font-medium text-brand-text">
+                  {segs(aspect).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+                  {pat && (
+                    <span class="mt-1 block text-xs font-normal leading-snug text-brand-muted">
+                      {segs(pat.what).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))} ({pat.programs})
+                    </span>
+                  )}
                 </td>
-              ))}
-            </tr>
-          ))}
+                {cells.map((c) => (
+                  <td class:list={["px-3 py-2.5 align-top", c === "Accepted" ? "font-semibold text-emerald-700" : c === "Rejected" ? "font-semibold text-red-700" : "text-brand-body"]}>
+                    {segs(c).map((p) => (p.code ? <code class={icSm}>{p.t}</code> : p.t))}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
         </tbody>
       </table>
       <figcaption class="border-t border-gray-100 px-4 py-3 text-xs text-brand-muted">
         The Alpha timing is a July 2026 measurement over the 20,000 most-downloaded crates, not a guaranteed cost: the mean regression was 1.4%, 95% of crates were below 5%, and one very large function reached about 2.5×. Source: <a href="https://blog.rust-lang.org/2026/08/04/enabling-polonius-alpha-on-nightly/" target="_blank" rel="noopener" class={link}>Rust Blog, Enabling Polonius Alpha on nightly</a>.
       </figcaption>
     </figure>
+
+    <h3 class="mb-1 text-lg font-semibold text-brand-text">The three patterns in code</h3>
+    <p class="mb-4 text-sm text-brand-muted">
+      All three are memory-safe. Programs A to G in the download at the end of this section contain every variant.
+    </p>
+    <div class="mb-10 space-y-4">
+      {patternCards.map((p) => (
+        <article class="rounded-xl border border-brand-border bg-white p-4">
+          <div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <h4 class="font-semibold text-brand-text">{p.name}</h4>
+            <span class="font-mono text-xs text-brand-muted">{p.programs}</span>
+            <span class="flex flex-wrap gap-1.5 sm:ml-auto">
+              {["NLL", "Alpha", "Datalog"].map((who, i) => (
+                <span class="rounded-full border border-gray-200 px-2 py-0.5 font-mono text-[11px] text-brand-body">
+                  {who} <span class={`font-bold ${verdict[p.v[i]][1]}`} title={verdict[p.v[i]][2]}>{verdict[p.v[i]][0]}</span>
+                </span>
+              ))}
+            </span>
+          </div>
+          <div class="grid gap-4 *:min-w-0 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+            <div class={codeBoxSm} set:html={p.html} />
+            <div class="space-y-2 text-sm text-brand-body">
+              <p><span class="font-semibold text-brand-text">Why NLL rejects it:</span> {segs(p.nll).map((s) => (s.code ? <code class={icSm}>{s.t}</code> : s.t))}</p>
+              <p><span class="font-semibold text-brand-text">Polonius:</span> {segs(p.polonius).map((s) => (s.code ? <code class={icSm}>{s.t}</code> : s.t))}</p>
+            </div>
+          </div>
+        </article>
+      ))}
+    </div>
 
     <h3 class="mb-3 text-lg font-semibold text-brand-text">The same idea on MIR</h3>
     <figure class="mb-10 overflow-x-auto rounded-xl border border-brand-border bg-white p-4 sm:p-6">
